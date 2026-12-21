@@ -1,5 +1,13 @@
 import { supabase } from '../auth.js';
 
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}[c]));
+
 export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   // Estado de navegación y filtros
   let tabActiva = 'inicio'; // 'inicio' | 'alumnos' | 'profesionales'
@@ -12,6 +20,8 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   let pagProfes = 1;
   const POR_PAG_PROFES = 10;
 
+  let feedbackTimer = null;
+
   // Caché en memoria para filtrar y paginar al instante
   let cacheSedes = [];
   let cachePerfiles = [];
@@ -22,7 +32,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     <div class="card row" style="justify-content:space-between; align-items:center;">
       <div>
         <h2 style="margin:0;">entrena.deb v2 — Panel Admin</h2>
-        <small>Sesión: ${perfilAdmin.nombre} (${perfilAdmin.email})</small>
+        <small>Sesión: ${esc(perfilAdmin.nombre)} (${esc(perfilAdmin.email)})</small>
       </div>
       <button id="btn-salir" class="secondary">Cerrar sesión</button>
     </div>
@@ -63,7 +73,8 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
         <form id="form-nuevo-usuario" class="row">
           <input id="nuevo-nombre" type="text" placeholder="Nombre completo" required />
           <input id="nuevo-email" type="email" placeholder="Correo electrónico" required />
-          <input id="nuevo-pass" type="text" placeholder="Contraseña (mín. 6 caracteres)" minlength="6" required />
+          <input id="nuevo-pass" type="password" placeholder="Contraseña (mín. 8 caracteres)" minlength="8" required />
+          <button type="button" id="btn-toggle-pass" class="secondary">Mostrar</button>
           <select id="nuevo-rol">
             <option value="alumno">Alumno</option>
             <option value="instructor">Instructor</option>
@@ -139,10 +150,35 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
 
   document.getElementById('btn-salir').onclick = onLogout;
 
+  // Mostrar / ocultar contraseña en alta de usuario
+  document.getElementById('btn-toggle-pass').onclick = () => {
+    const inputPass = document.getElementById('nuevo-pass');
+    const btnPass = document.getElementById('btn-toggle-pass');
+    const oculta = inputPass.type === 'password';
+    inputPass.type = oculta ? 'text' : 'password';
+    btnPass.textContent = oculta ? 'Ocultar' : 'Mostrar';
+  };
+
+  // Auto-seleccionar y bloquear rol al elegir profesional en vínculos
+  document.getElementById('vinc-profe').onchange = (e) => {
+    const profe = cachePerfiles.find(p => p.id === e.target.value);
+    const selectRol = document.getElementById('vinc-rol');
+    if (profe && (profe.rol === 'instructor' || profe.rol === 'nutricionista')) {
+      selectRol.value = profe.rol;
+      selectRol.disabled = true;
+    } else {
+      selectRol.disabled = false;
+    }
+  };
+
   const feedback = (texto, esError = false) => {
     const box = document.getElementById('admin-feedback');
-    box.innerHTML = `<div class="${esError ? 'err' : 'msg'}">${texto}</div>`;
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+    box.innerHTML = `<div class="${esError ? 'err' : 'msg'}">${esc(texto)}</div>`;
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    feedbackTimer = setTimeout(() => {
+      box.innerHTML = '';
+    }, 6000);
   };
 
   // Cambio de pestañas principales
@@ -164,10 +200,29 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   // Helpers de edición rápida de usuario
   function abrirEditorUsuario(perfil) {
     const cfg = cacheConfigs[perfil.id];
+    const sedeActualId = cfg?.sede_id || '';
+
     document.getElementById('edit-user-id').value = perfil.id;
     document.getElementById('edit-user-nombre').value = perfil.nombre || '';
-    document.getElementById('edit-user-rol').value = perfil.rol || 'alumno';
-    document.getElementById('edit-user-sede').value = cfg?.sede_id || '';
+
+    const selectRol = document.getElementById('edit-user-rol');
+    selectRol.value = perfil.rol || 'alumno';
+    selectRol.disabled = perfil.id === perfilAdmin.id;
+
+    // Incluir sede actual aunque esté inactiva para no perderla al guardar
+    const sedesActivas = cacheSedes.filter(s => s.activo);
+    const sedeActual = sedeActualId ? cacheSedes.find(s => s.id === sedeActualId) : null;
+    const incluirInactiva = sedeActual && !sedeActual.activo;
+
+    const selectSede = document.getElementById('edit-user-sede');
+    selectSede.innerHTML =
+      '<option value="">-- Sede (si es alumno) --</option>' +
+      (incluirInactiva
+        ? `<option value="${esc(sedeActual.id)}">${esc(sedeActual.nombre)} (Inactiva)</option>`
+        : '') +
+      sedesActivas.map(s => `<option value="${esc(s.id)}">${esc(s.nombre)}</option>`).join('');
+    selectSede.value = sedeActualId;
+
     const box = document.getElementById('box-editar-usuario');
     box.style.display = 'block';
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -176,6 +231,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   document.getElementById('btn-cancelar-edit-user').onclick = () => {
     document.getElementById('box-editar-usuario').style.display = 'none';
     document.getElementById('form-editar-usuario').reset();
+    document.getElementById('edit-user-rol').disabled = false;
   };
 
   // Reset form sedes
@@ -197,9 +253,9 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
           <tbody>
             ${ultimos.map(p => `
               <tr style="${p.activo ? '' : 'opacity:0.55;'}">
-                <td>${p.nombre}</td>
-                <td>${p.email}</td>
-                <td><span class="badge">${p.rol}</span></td>
+                <td>${esc(p.nombre)}</td>
+                <td>${esc(p.email)}</td>
+                <td><span class="badge">${esc(p.rol)}</span></td>
                 <td><span class="badge">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
               </tr>
             `).join('')}
@@ -225,6 +281,15 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     const inicio = (pagAlumnos - 1) * POR_PAG_ALUMNOS;
     const pagina = filtrados.slice(inicio, inicio + POR_PAG_ALUMNOS);
 
+    const switchesEditable = [
+      'switch_fuerza',
+      'switch_hibrido',
+      'switch_mediciones',
+      'switch_nutricion',
+      'switch_actividad_extra',
+      'switch_gamificacion'
+    ];
+
     document.getElementById('lista-alumnos').innerHTML = pagina.length
       ? `
         <div style="overflow-x:auto;">
@@ -232,7 +297,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
             <thead>
               <tr>
                 <th>Alumno</th><th>Sede</th><th>Estado</th>
-                <th>Fuerza</th><th>Híbrido</th><th>Medic.</th><th>Nutri.</th><th>Act. Extra</th><th>Salud</th>
+                <th>Fuerza</th><th>Híbrido</th><th>Medic.</th><th>Nutri.</th><th>Act. Extra</th><th>Gamif.</th><th>Salud</th>
                 <th>Acciones</th>
               </tr>
             </thead>
@@ -242,20 +307,20 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
                 return `
                   <tr style="${p.activo ? '' : 'opacity:0.55;'}">
                     <td>
-                      <strong>${p.nombre}</strong><br/>
-                      <small style="opacity:0.75;">${p.email}</small>
+                      <strong>${esc(p.nombre)}</strong><br/>
+                      <small style="opacity:0.75;">${esc(p.email)}</small>
                     </td>
-                    <td>${c.sede?.nombre || '-'}</td>
+                    <td>${esc(c.sede?.nombre || '-')}</td>
                     <td><span class="badge">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
-                    ${['switch_fuerza', 'switch_hibrido', 'switch_mediciones', 'switch_nutricion', 'switch_actividad_extra'].map(sw => `
+                    ${switchesEditable.map(sw => `
                       <td style="text-align:center;">
-                        <input type="checkbox" data-alumno="${p.id}" data-switch="${sw}" ${c[sw] ? 'checked' : ''} />
+                        <input type="checkbox" data-alumno="${esc(p.id)}" data-switch="${esc(sw)}" ${c[sw] ? 'checked' : ''} />
                       </td>
                     `).join('')}
                     <td><span class="badge">${c.consentimiento_salud ? 'Sí' : 'No'}</span></td>
                     <td class="row" style="gap:6px;">
-                      <button type="button" class="secondary" data-edit-user="${p.id}">Editar</button>
-                      <button type="button" class="secondary" data-toggle-user="${p.id}" data-activo="${p.activo}">
+                      <button type="button" class="secondary" data-edit-user="${esc(p.id)}">Editar</button>
+                      <button type="button" class="secondary" data-toggle-user="${esc(p.id)}" data-activo="${p.activo ? 'true' : 'false'}">
                         ${p.activo ? 'Desactivar' : 'Activar'}
                       </button>
                     </td>
@@ -284,12 +349,20 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
       chk.onchange = async () => {
         const alumno_id = chk.dataset.alumno;
         const campo = chk.dataset.switch;
-        const { error } = await supabase
+        const nuevoValor = chk.checked;
+
+        const { data, error } = await supabase
           .from('alumnos_config')
-          .upsert({ alumno_id, [campo]: chk.checked, actualizado_en: new Date().toISOString() }, { onConflict: 'alumno_id' });
-        if (error) return feedback(error.message, true);
+          .upsert({ alumno_id, [campo]: nuevoValor }, { onConflict: 'alumno_id' })
+          .select();
+
+        if (error || !data || data.length === 0) {
+          chk.checked = !nuevoValor;
+          return feedback(error ? error.message : 'No se pudo actualizar el módulo.', true);
+        }
+
         if (!cacheConfigs[alumno_id]) cacheConfigs[alumno_id] = { alumno_id };
-        cacheConfigs[alumno_id][campo] = chk.checked;
+        cacheConfigs[alumno_id][campo] = nuevoValor;
         feedback(`Módulo ${campo.replace('switch_', '')} actualizado.`);
       };
     });
@@ -317,15 +390,15 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
           <tbody>
             ${pagina.map(p => `
               <tr style="${p.activo ? '' : 'opacity:0.55;'}">
-                <td>${p.nombre}</td>
-                <td>${p.email}</td>
-                <td><span class="badge">${p.rol}</span></td>
+                <td>${esc(p.nombre)}</td>
+                <td>${esc(p.email)}</td>
+                <td><span class="badge">${esc(p.rol)}</span></td>
                 <td><span class="badge">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
                 <td class="row" style="gap:6px;">
-                  <button type="button" class="secondary" data-edit-user="${p.id}">Editar</button>
+                  <button type="button" class="secondary" data-edit-user="${esc(p.id)}">Editar</button>
                   ${p.id === perfilAdmin.id
                     ? '<small style="color:#94a3b8;">Tu cuenta</small>'
-                    : `<button type="button" class="secondary" data-toggle-user="${p.id}" data-activo="${p.activo}">
+                    : `<button type="button" class="secondary" data-toggle-user="${esc(p.id)}" data-activo="${p.activo ? 'true' : 'false'}">
                         ${p.activo ? 'Desactivar' : 'Activar'}
                       </button>`
                   }
@@ -363,6 +436,8 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
       btn.onclick = async () => {
         const id = btn.dataset.toggleUser;
         const nuevoEstado = btn.dataset.activo !== 'true';
+        if (!nuevoEstado && !confirm('¿Seguro que querés desactivar este usuario?')) return;
+
         const { error } = await supabase.from('perfiles').update({ activo: nuevoEstado }).eq('id', id);
         if (error) return feedback(error.message, true);
         feedback(`Usuario ${nuevoEstado ? 'activado' : 'desactivado'}.`);
@@ -388,133 +463,160 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     renderProfesionales();
   };
 
-  // Carga general desde Supabase
+  // Carga general desde Supabase en paralelo
   async function cargarTodo() {
+    const [resSedes, resPerfiles, resConfigs, resVinculos] = await Promise.all([
+      supabase.from('sedes').select('*').order('nombre'),
+      supabase.from('perfiles').select('*').order('creado_en', { ascending: false }),
+      supabase.from('alumnos_config').select('*, sede:sede_id(nombre)'),
+      supabase
+        .from('profesionales_alumnos')
+        .select('id, rol_profesional, activo, profesional:profesional_id(nombre), alumno:alumno_id(nombre)')
+        .order('asignado_en', { ascending: false })
+    ]);
+
+    const primerError = resSedes.error || resPerfiles.error || resConfigs.error || resVinculos.error;
+    if (primerError) {
+      feedback(`Error al cargar datos: ${primerError.message}`, true);
+    }
+
     // 1. Sedes
-    const { data: sedes } = await supabase.from('sedes').select('*').order('nombre');
-    cacheSedes = sedes || [];
+    if (resSedes.error) {
+      document.getElementById('lista-sedes').innerHTML = '<p class="err">No se pudieron cargar los datos.</p>';
+    } else {
+      cacheSedes = resSedes.data || [];
 
-    const opcionesSedesActivas = '<option value="">-- Sede (si es alumno) --</option>' +
-      cacheSedes.filter(s => s.activo).map(s => `<option value="${s.id}">${s.nombre}</option>`).join('');
+      const opcionesSedesActivas = '<option value="">-- Sede (si es alumno) --</option>' +
+        cacheSedes.filter(s => s.activo).map(s => `<option value="${esc(s.id)}">${esc(s.nombre)}</option>`).join('');
 
-    document.getElementById('nuevo-sede').innerHTML = opcionesSedesActivas;
-    document.getElementById('edit-user-sede').innerHTML = opcionesSedesActivas;
-    document.getElementById('filtro-sede-alumno').innerHTML =
-      '<option value="">Todas las sedes</option>' +
-      cacheSedes.map(s => `<option value="${s.id}" ${filtroSede === s.id ? 'selected' : ''}>${s.nombre}</option>`).join('');
+      document.getElementById('nuevo-sede').innerHTML = opcionesSedesActivas;
+      document.getElementById('edit-user-sede').innerHTML = opcionesSedesActivas;
+      document.getElementById('filtro-sede-alumno').innerHTML =
+        '<option value="">Todas las sedes</option>' +
+        cacheSedes.map(s => `<option value="${esc(s.id)}" ${filtroSede === s.id ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('');
 
-    document.getElementById('lista-sedes').innerHTML = `
-      <table>
-        <thead><tr><th>Sede</th><th>Zona / Dirección</th><th>Estado</th><th>Acciones</th></tr></thead>
-        <tbody>
-          ${cacheSedes.map(s => `
-            <tr>
-              <td>${s.nombre}</td>
-              <td>${s.direccion || '-'}</td>
-              <td><span class="badge">${s.activo ? 'Activa' : 'Inactiva'}</span></td>
-              <td class="row" style="gap:6px;">
-                <button type="button" class="secondary" data-edit-sede="${s.id}" data-nombre="${s.nombre}" data-dir="${s.direccion || ''}">Editar</button>
-                <button type="button" class="secondary" data-toggle-sede="${s.id}" data-activo="${s.activo}">
-                  ${s.activo ? 'Desactivar' : 'Activar'}
-                </button>
-              </td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
-    `;
-
-    document.querySelectorAll('[data-edit-sede]').forEach(btn => {
-      btn.onclick = () => {
-        document.getElementById('sede-edit-id').value = btn.dataset.editSede;
-        document.getElementById('sede-nombre').value = btn.dataset.nombre;
-        document.getElementById('sede-dir').value = btn.dataset.dir;
-        document.getElementById('btn-guardar-sede').textContent = 'Guardar sede';
-        document.getElementById('btn-cancelar-sede').style.display = 'inline-block';
-        document.getElementById('sede-nombre').focus();
-      };
-    });
-
-    document.querySelectorAll('[data-toggle-sede]').forEach(btn => {
-      btn.onclick = async () => {
-        const id = btn.dataset.toggleSede;
-        const nuevoEstado = btn.dataset.activo !== 'true';
-        const { error } = await supabase.from('sedes').update({ activo: nuevoEstado }).eq('id', id);
-        if (error) return feedback(error.message, true);
-        feedback('Estado de sede actualizado.');
-        cargarTodo();
-      };
-    });
-
-    // 2. Perfiles y Configs de alumnos
-    const { data: perfiles } = await supabase.from('perfiles').select('*').order('creado_en', { ascending: false });
-    const { data: configs } = await supabase.from('alumnos_config').select('*, sede:sede_id(nombre)');
-
-    cachePerfiles = perfiles || [];
-    cacheConfigs = {};
-    (configs || []).forEach(c => { cacheConfigs[c.alumno_id] = c; });
-
-    const totalAlumnos = cachePerfiles.filter(p => p.rol === 'alumno').length;
-    const totalProfes = cachePerfiles.filter(p => p.rol !== 'alumno').length;
-    document.getElementById('nav-alumnos').textContent = `Alumnos (${totalAlumnos})`;
-    document.getElementById('nav-profes').textContent = `Profesionales (${totalProfes})`;
-
-    // Selects de vínculos
-    const profesActivos = cachePerfiles.filter(p => p.activo && (p.rol === 'instructor' || p.rol === 'nutricionista'));
-    const alumnosActivos = cachePerfiles.filter(p => p.activo && p.rol === 'alumno');
-
-    document.getElementById('vinc-profe').innerHTML =
-      '<option value="">Seleccionar profesional...</option>' +
-      profesActivos.map(p => `<option value="${p.id}">${p.nombre} (${p.rol})</option>`).join('');
-
-    document.getElementById('vinc-alumno').innerHTML =
-      '<option value="">Seleccionar alumno...</option>' +
-      alumnosActivos.map(a => `<option value="${a.id}">${a.nombre}</option>`).join('');
-
-    renderUltimos();
-    renderAlumnos();
-    renderProfesionales();
-
-    // 3. Vínculos
-    const { data: vinculos } = await supabase
-      .from('profesionales_alumnos')
-      .select('id, rol_profesional, activo, profesional:profesional_id(nombre), alumno:alumno_id(nombre)')
-      .order('asignado_en', { ascending: false });
-
-    cacheVinculos = vinculos || [];
-    document.getElementById('lista-vinculos').innerHTML = cacheVinculos.length
-      ? `
+      document.getElementById('lista-sedes').innerHTML = `
         <table>
-          <thead><tr><th>Profesional</th><th>Rol</th><th>Alumno</th><th>Estado</th><th>Acción</th></tr></thead>
+          <thead><tr><th>Sede</th><th>Zona / Dirección</th><th>Estado</th><th>Acciones</th></tr></thead>
           <tbody>
-            ${cacheVinculos.map(v => `
-              <tr style="${v.activo ? '' : 'opacity:0.55;'}">
-                <td>${v.profesional?.nombre || '-'}</td>
-                <td><span class="badge">${v.rol_profesional}</span></td>
-                <td>${v.alumno?.nombre || '-'}</td>
-                <td><span class="badge">${v.activo ? 'Activo' : 'Inactivo'}</span></td>
-                <td>
-                  <button type="button" class="secondary" data-toggle-vinc="${v.id}" data-activo="${v.activo}">
-                    ${v.activo ? 'Desvincular' : 'Reactivar'}
+            ${cacheSedes.map(s => `
+              <tr>
+                <td>${esc(s.nombre)}</td>
+                <td>${esc(s.direccion || '-')}</td>
+                <td><span class="badge">${s.activo ? 'Activa' : 'Inactiva'}</span></td>
+                <td class="row" style="gap:6px;">
+                  <button type="button" class="secondary" data-edit-sede="${esc(s.id)}">Editar</button>
+                  <button type="button" class="secondary" data-toggle-sede="${esc(s.id)}" data-activo="${s.activo ? 'true' : 'false'}">
+                    ${s.activo ? 'Desactivar' : 'Activar'}
                   </button>
                 </td>
               </tr>
             `).join('')}
           </tbody>
         </table>
-      `
-      : '<p style="opacity:0.7;">Todavía no hay vínculos asignados.</p>';
+      `;
 
-    document.querySelectorAll('[data-toggle-vinc]').forEach(btn => {
-      btn.onclick = async () => {
-        const id = btn.dataset.toggleVinc;
-        const nuevoEstado = btn.dataset.activo !== 'true';
-        const { error } = await supabase.from('profesionales_alumnos').update({ activo: nuevoEstado }).eq('id', id);
-        if (error) return feedback(error.message, true);
-        feedback(`Vínculo ${nuevoEstado ? 'reactivado' : 'desvinculado'}.`);
-        cargarTodo();
-      };
-    });
+      document.querySelectorAll('[data-edit-sede]').forEach(btn => {
+        btn.onclick = () => {
+          const sede = cacheSedes.find(s => s.id === btn.dataset.editSede);
+          if (!sede) return;
+          document.getElementById('sede-edit-id').value = sede.id;
+          document.getElementById('sede-nombre').value = sede.nombre || '';
+          document.getElementById('sede-dir').value = sede.direccion || '';
+          document.getElementById('btn-guardar-sede').textContent = 'Guardar sede';
+          document.getElementById('btn-cancelar-sede').style.display = 'inline-block';
+          document.getElementById('sede-nombre').focus();
+        };
+      });
+
+      document.querySelectorAll('[data-toggle-sede]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.dataset.toggleSede;
+          const nuevoEstado = btn.dataset.activo !== 'true';
+          if (!nuevoEstado && !confirm('¿Seguro que querés desactivar esta sede?')) return;
+
+          const { error } = await supabase.from('sedes').update({ activo: nuevoEstado }).eq('id', id);
+          if (error) return feedback(error.message, true);
+          feedback('Estado de sede actualizado.');
+          cargarTodo();
+        };
+      });
+    }
+
+    // 2. Perfiles y Configs de alumnos
+    if (resPerfiles.error || resConfigs.error) {
+      document.getElementById('lista-ultimos').innerHTML = '<p class="err">No se pudieron cargar los datos.</p>';
+      document.getElementById('lista-alumnos').innerHTML = '<p class="err">No se pudieron cargar los datos.</p>';
+      document.getElementById('lista-profes').innerHTML = '<p class="err">No se pudieron cargar los datos.</p>';
+    } else {
+      cachePerfiles = resPerfiles.data || [];
+      cacheConfigs = {};
+      (resConfigs.data || []).forEach(c => { cacheConfigs[c.alumno_id] = c; });
+
+      const totalAlumnos = cachePerfiles.filter(p => p.rol === 'alumno').length;
+      const totalProfes = cachePerfiles.filter(p => p.rol !== 'alumno').length;
+      document.getElementById('nav-alumnos').textContent = `Alumnos (${totalAlumnos})`;
+      document.getElementById('nav-profes').textContent = `Profesionales (${totalProfes})`;
+
+      const profesActivos = cachePerfiles.filter(p => p.activo && (p.rol === 'instructor' || p.rol === 'nutricionista'));
+      const alumnosActivos = cachePerfiles.filter(p => p.activo && p.rol === 'alumno');
+
+      document.getElementById('vinc-profe').innerHTML =
+        '<option value="">Seleccionar profesional...</option>' +
+        profesActivos.map(p => `<option value="${esc(p.id)}">${esc(p.nombre)} (${esc(p.rol)})</option>`).join('');
+
+      document.getElementById('vinc-alumno').innerHTML =
+        '<option value="">Seleccionar alumno...</option>' +
+        alumnosActivos.map(a => `<option value="${esc(a.id)}">${esc(a.nombre)}</option>`).join('');
+
+      document.getElementById('vinc-rol').disabled = false;
+
+      renderUltimos();
+      renderAlumnos();
+      renderProfesionales();
+    }
+
+    // 3. Vínculos
+    if (resVinculos.error) {
+      document.getElementById('lista-vinculos').innerHTML = '<p class="err">No se pudieron cargar los datos.</p>';
+    } else {
+      cacheVinculos = resVinculos.data || [];
+      document.getElementById('lista-vinculos').innerHTML = cacheVinculos.length
+        ? `
+          <table>
+            <thead><tr><th>Profesional</th><th>Rol</th><th>Alumno</th><th>Estado</th><th>Acción</th></tr></thead>
+            <tbody>
+              ${cacheVinculos.map(v => `
+                <tr style="${v.activo ? '' : 'opacity:0.55;'}">
+                  <td>${esc(v.profesional?.nombre || '-')}</td>
+                  <td><span class="badge">${esc(v.rol_profesional)}</span></td>
+                  <td>${esc(v.alumno?.nombre || '-')}</td>
+                  <td><span class="badge">${v.activo ? 'Activo' : 'Inactivo'}</span></td>
+                  <td>
+                    <button type="button" class="secondary" data-toggle-vinc="${esc(v.id)}" data-activo="${v.activo ? 'true' : 'false'}">
+                      ${v.activo ? 'Desvincular' : 'Reactivar'}
+                    </button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `
+        : '<p style="opacity:0.7;">Todavía no hay vínculos asignados.</p>';
+
+      document.querySelectorAll('[data-toggle-vinc]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.dataset.toggleVinc;
+          const nuevoEstado = btn.dataset.activo !== 'true';
+          if (!nuevoEstado && !confirm('¿Seguro que querés desvincular a este profesional del alumno?')) return;
+
+          const { error } = await supabase.from('profesionales_alumnos').update({ activo: nuevoEstado }).eq('id', id);
+          if (error) return feedback(error.message, true);
+          feedback(`Vínculo ${nuevoEstado ? 'reactivado' : 'desvinculado'}.`);
+          cargarTodo();
+        };
+      });
+    }
   }
 
   // Alta / Edición de sede
@@ -570,6 +672,8 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     }
 
     e.target.reset();
+    document.getElementById('nuevo-pass').type = 'password';
+    document.getElementById('btn-toggle-pass').textContent = 'Mostrar';
     feedback(`Usuario ${payload.nombre} creado y listo para iniciar sesión.`);
     cargarTodo();
   };
@@ -579,7 +683,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     e.preventDefault();
     const id = document.getElementById('edit-user-id').value;
     const nombre = document.getElementById('edit-user-nombre').value.trim();
-    const rol = document.getElementById('edit-user-rol').value;
+    const rol = id === perfilAdmin.id ? perfilAdmin.rol : document.getElementById('edit-user-rol').value;
     const sede_id = document.getElementById('edit-user-sede').value || null;
 
     const { error } = await supabase.from('perfiles').update({ nombre, rol }).eq('id', id);
@@ -593,6 +697,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     }
 
     document.getElementById('box-editar-usuario').style.display = 'none';
+    document.getElementById('edit-user-rol').disabled = false;
     feedback('Usuario actualizado correctamente.');
     cargarTodo();
   };
