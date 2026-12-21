@@ -1,158 +1,89 @@
-import { supabase } from './auth.js';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
+import { renderAdminPanel } from './admin/admin-panel.js';
+import { renderProfesionalPanel } from './profesional-panel.js';
 
-export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
-  let tabActiva = 'alumnos';
-  let busqueda = '';
-  let misAlumnos = [];
+export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 
-  const esNutri = perfilProfe.rol === 'nutricionista';
-  const tituloHerramienta = esNutri ? 'Nutrición y Mediciones' : 'Rutinas y Seguimiento';
+const appEl = document.getElementById('app');
 
-  container.innerHTML = `
-    <div class="card row" style="justify-content:space-between; align-items:center;">
-      <div>
-        <h2 style="margin:0;">entrena.deb v2 — Panel ${esNutri ? 'Nutricionista' : 'Instructor'}</h2>
-        <small>Sesión: ${perfilProfe.nombre} (${perfilProfe.email})</small>
-      </div>
-      <button id="btn-salir" class="secondary">Cerrar sesión</button>
-    </div>
+async function iniciar() {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    mostrarLogin();
+    return;
+  }
+  await cargarPerfilYEnrutar(session.user);
+}
 
-    <div class="row" style="margin-bottom:14px; gap:8px;">
-      <button type="button" id="profe-nav-alumnos">Mis Alumnos (0)</button>
-      <button type="button" id="profe-nav-herramienta" class="secondary">${tituloHerramienta}</button>
-    </div>
-
-    <div id="profe-feedback"></div>
-
-    <div id="profe-vista-alumnos">
-      <div class="card">
-        <h3>Mis Alumnos Asignados</h3>
-        <div class="row" style="margin-bottom:12px;">
-          <input id="profe-buscar-alumno" type="text" placeholder="Buscar alumno por nombre o correo..." style="flex:1; min-width:220px;" />
-        </div>
-        <div id="profe-lista-alumnos">Cargando tus alumnos...</div>
-      </div>
-    </div>
-
-    <div id="profe-vista-herramienta" style="display:none;">
-      <div class="card">
-        <h3>${tituloHerramienta}</h3>
-        <p style="opacity:0.8;">
-          ${esNutri
-            ? 'Acá vas a poder cargar mediciones corporales y planes nutricionales para tus alumnos.'
-            : 'Acá vas a poder armar y asignar rutinas de Fuerza e Híbrido a tus alumnos.'}
-        </p>
-      </div>
+function mostrarLogin() {
+  appEl.innerHTML = `
+    <div class="card" style="max-width:420px;margin:40px auto;">
+      <h2>entrena.deb v2 — Ingreso</h2>
+      <form id="login-form">
+        <div class="row"><input id="email" type="email" placeholder="Correo electrónico" required style="width:100%" /></div>
+        <div class="row"><input id="password" type="password" placeholder="Contraseña" required style="width:100%" /></div>
+        <button type="submit" style="width:100%">Entrar</button>
+      </form>
+      <div id="login-msg"></div>
     </div>
   `;
 
-  document.getElementById('btn-salir').onclick = onLogout;
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    const msgEl = document.getElementById('login-msg');
+    msgEl.innerHTML = '<div class="msg">Validando sesión...</div>';
 
-  const feedback = (texto, esError = false) => {
-    document.getElementById('profe-feedback').innerHTML =
-      `<div class="${esError ? 'err' : 'msg'}">${texto}</div>`;
-  };
-
-  function cambiarTab(tab) {
-    tabActiva = tab;
-    document.getElementById('profe-vista-alumnos').style.display = tab === 'alumnos' ? 'block' : 'none';
-    document.getElementById('profe-vista-herramienta').style.display = tab === 'herramienta' ? 'block' : 'none';
-    document.getElementById('profe-nav-alumnos').classList.toggle('secondary', tab !== 'alumnos');
-    document.getElementById('profe-nav-herramienta').classList.toggle('secondary', tab !== 'herramienta');
-  }
-
-  document.getElementById('profe-nav-alumnos').onclick = () => cambiarTab('alumnos');
-  document.getElementById('profe-nav-herramienta').onclick = () => cambiarTab('herramienta');
-
-  function renderLista() {
-    const q = busqueda.toLowerCase();
-    const filtrados = misAlumnos.filter(item => {
-      const a = item.alumno || {};
-      return !q || (a.nombre || '').toLowerCase().includes(q) || (a.email || '').toLowerCase().includes(q);
-    });
-
-    document.getElementById('profe-lista-alumnos').innerHTML = filtrados.length
-      ? `
-        <table>
-          <thead>
-            <tr>
-              <th>Alumno</th>
-              <th>Sede</th>
-              <th>Módulos activos</th>
-              <th>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filtrados.map(item => {
-              const a = item.alumno || {};
-              const c = item.config || {};
-              const modulos = [
-                c.switch_fuerza && 'Fuerza',
-                c.switch_hibrido && 'Híbrido',
-                c.switch_mediciones && 'Mediciones',
-                c.switch_nutricion && 'Nutrición',
-                c.switch_actividad_extra && 'Act. Extra'
-              ].filter(Boolean);
-
-              return `
-                <tr>
-                  <td>
-                    <strong>${a.nombre || '-'}</strong><br/>
-                    <small style="opacity:0.75;">${a.email || ''}</small>
-                  </td>
-                  <td>${c.sede?.nombre || '-'}</td>
-                  <td>${modulos.length ? modulos.map(m => `<span class="badge">${m}</span>`).join(' ') : '<small style="opacity:0.6;">Ninguno</small>'}</td>
-                  <td>
-                    <button type="button" class="secondary" data-ver-alumno="${a.id}">Ver ficha</button>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-      `
-      : '<p style="opacity:0.7;">No tenés alumnos asignados todavía (o no coinciden con la búsqueda).</p>';
-
-    document.querySelectorAll('[data-ver-alumno]').forEach(btn => {
-      btn.onclick = () => {
-        feedback(`Ficha del alumno seleccionada (ID: ${btn.dataset.verAlumno}). Próximo paso: armar la vista detalle.`);
-      };
-    });
-  }
-
-  document.getElementById('profe-buscar-alumno').oninput = (e) => {
-    busqueda = e.target.value.trim();
-    renderLista();
-  };
-
-  async function cargarMisAlumnos() {
-    const { data: vinculos, error } = await supabase
-      .from('profesionales_alumnos')
-      .select('alumno_id, alumno:alumno_id(id, nombre, email, activo)')
-      .eq('profesional_id', perfilProfe.id)
-      .eq('activo', true);
-
-    if (error) return feedback(error.message, true);
-
-    const ids = (vinculos || []).map(v => v.alumno_id);
-    let mapaConfigs = {};
-
-    if (ids.length > 0) {
-      const { data: configs } = await supabase
-        .from('alumnos_config')
-        .select('*, sede:sede_id(nombre)')
-        .in('alumno_id', ids);
-
-      (configs || []).forEach(c => { mapaConfigs[c.alumno_id] = c; });
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      msgEl.innerHTML = `<div class="err">Error: ${error.message}</div>`;
+      return;
     }
+    iniciar();
+  });
+}
 
-    misAlumnos = (vinculos || [])
-      .filter(v => v.alumno && v.alumno.activo !== false)
-      .map(v => ({ ...v, config: mapaConfigs[v.alumno_id] || {} }));
+async function cargarPerfilYEnrutar(user) {
+  const { data: perfil, error } = await supabase
+    .from('perfiles')
+    .select('id, nombre, email, rol, activo')
+    .eq('id', user.id)
+    .single();
 
-    document.getElementById('profe-nav-alumnos').textContent = `Mis Alumnos (${misAlumnos.length})`;
-    renderLista();
+  if (error || !perfil || !perfil.activo) {
+    appEl.innerHTML = `
+      <div class="card">
+        <h3>Perfil no habilitado</h3>
+        <p>${error?.message || 'Tu usuario no tiene un perfil activo.'}</p>
+        <button id="btn-logout" class="secondary">Cerrar sesión</button>
+      </div>
+    `;
+    document.getElementById('btn-logout').onclick = cerrarSesion;
+    return;
   }
 
-  await cargarMisAlumnos();
+  if (perfil.rol === 'admin') {
+    await renderAdminPanel(appEl, perfil, cerrarSesion);
+  } else if (perfil.rol === 'instructor' || perfil.rol === 'nutricionista') {
+    await renderProfesionalPanel(appEl, perfil, cerrarSesion);
+  } else {
+    appEl.innerHTML = `
+      <div class="card">
+        <h2>Hola, ${perfil.nombre}</h2>
+        <p>Rol detectado: <span class="badge">${perfil.rol}</span></p>
+        <p>El portal de <strong>${perfil.rol}</strong> se habilita en los siguientes cortes.</p>
+        <button id="btn-logout" class="secondary">Cerrar sesión</button>
+      </div>
+    `;
+    document.getElementById('btn-logout').onclick = cerrarSesion;
+  }
 }
+
+export async function cerrarSesion() {
+  await supabase.auth.signOut();
+  mostrarLogin();
+}
+
+iniciar();
