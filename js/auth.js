@@ -1,3 +1,4 @@
+import { renderAlumnoPanel } from './alumno-panel.js';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './config.js';
 import { renderAdminPanel } from './admin/admin-panel.js';
