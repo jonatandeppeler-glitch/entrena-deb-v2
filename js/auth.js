@@ -69,12 +69,13 @@ async function cargarPerfilYEnrutar(user) {
     await renderAdminPanel(appEl, perfil, cerrarSesion);
   } else if (perfil.rol === 'instructor' || perfil.rol === 'nutricionista') {
     await renderProfesionalPanel(appEl, perfil, cerrarSesion);
+  } else if (perfil.rol === 'alumno') {
+    await renderAlumnoPanel(appEl, perfil, cerrarSesion);
   } else {
     appEl.innerHTML = `
       <div class="card">
         <h2>Hola, ${perfil.nombre}</h2>
-        <p>Rol detectado: <span class="badge">${perfil.rol}</span></p>
-        <p>El portal de <strong>${perfil.rol}</strong> se habilita en los siguientes cortes.</p>
+        <p>Rol no reconocido: <span class="badge">${perfil.rol}</span></p>
         <button id="btn-logout" class="secondary">Cerrar sesión</button>
       </div>
     `;
