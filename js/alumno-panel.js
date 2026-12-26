@@ -36,15 +36,79 @@ function msRestantesEdicion(fechaIso) {
   return Math.max(0, VENTANA_EDICION_MS - diff);
 }
 
+// Acepta "mm:ss" (ej: "4:30") o segundos directos (ej: "90")
+function parsearTiempoASegundos(valor) {
+  const txt = String(valor ?? '').trim();
+  if (!txt) return null;
+  if (txt.includes(':')) {
+    const partes = txt.split(':');
+    if (partes.length !== 2) return NaN;
+    const min = parseInt(partes[0], 10);
+    const seg = parseInt(partes[1], 10);
+    if (Number.isNaN(min) || Number.isNaN(seg) || min < 0 || seg < 0 || seg >= 60) return NaN;
+    return min * 60 + seg;
+  }
+  const seg = parseInt(txt, 10);
+  if (Number.isNaN(seg) || seg < 0) return NaN;
+  return seg;
+}
+
+function formatearSegundos(seg) {
+  if (seg == null || Number.isNaN(Number(seg))) return '';
+  const total = Math.max(0, Math.round(Number(seg)));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function resumenMarcaHibrido(reg) {
+  if (!reg) return '';
+  const partes = [];
+  if (reg.tiempo_segundos != null) partes.push(`⏱ ${formatearSegundos(reg.tiempo_segundos)}`);
+  if (reg.distancia_metros != null) partes.push(`${reg.distancia_metros} m`);
+  if (reg.repeticiones != null) partes.push(`${reg.repeticiones} reps`);
+  return partes.join(' · ') || 'Completado';
+}
+
+function obtenerDiasOrdenados(lista) {
+  const mapa = new Map();
+  lista.forEach(item => {
+    const clave = item.dia || 'Día 1';
+    if (!mapa.has(clave)) {
+      mapa.set(clave, { dia: clave, dia_num: item.dia_num ?? 0 });
+    }
+  });
+  return Array.from(mapa.values()).sort((a, b) => a.dia_num - b.dia_num);
+}
+
+function calcularHoyToca(dias, ultimaSesion) {
+  if (dias.length === 0) return null;
+  if (!ultimaSesion) return dias[0].dia;
+  const idxUltimo = dias.findIndex(d => d.dia === ultimaSesion.dia);
+  const idxSiguiente = idxUltimo >= 0 ? (idxUltimo + 1) % dias.length : 0;
+  return dias[idxSiguiente].dia;
+}
+
 export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let config = {};
+
+  // Estado Fuerza
   let rutinasFuerza = [];
   let historialFuerza = [];
   let ultimaSesionFuerza = null;
-  let diaHoyToca = null;
-  let diaActivo = null;
+  let diaHoyTocaFuerza = null;
+  let diaActivoFuerza = null;
+  let editandoFuerzaId = null;
+
+  // Estado Híbrido
+  let rutinasHibrido = [];
+  let historialHibrido = [];
+  let ultimaSesionHibrido = null;
+  let diaHoyTocaHibrido = null;
+  let diaActivoHibrido = null;
+  let editandoHibridoId = null;
+
   let tabActiva = 'fuerza';
-  let editandoRegistroId = null;
 
   container.innerHTML = `
     <div class="card row" style="justify-content:space-between; align-items:center;">
@@ -68,6 +132,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   };
 
   async function cargarDatos() {
+    // 1. Configuración y módulos
     const { data: cfg, error: errCfg } = await supabase
       .from('alumnos_config')
       .select('*, sede:sede_id(nombre)')
@@ -80,78 +145,83 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     }
     config = cfg || {};
 
+    // 2. Rutinas activas (Fuerza + Híbrido)
     const { data: rutinas, error: errRut } = await supabase
       .from('rutinas_asignadas')
       .select('*, catalogo:ejercicio_id(video_url, url_media, es_ancla, grupo_muscular)')
       .eq('alumno_id', perfilAlumno.id)
-      .eq('modulo', 'fuerza')
+      .in('modulo', ['fuerza', 'hibrido'])
       .eq('activo', true)
       .order('dia_num', { ascending: true })
       .order('orden', { ascending: true })
       .order('created_at', { ascending: true });
 
     if (errRut) {
-      feedback(`Error al cargar rutina de fuerza: ${errRut.message}`, true);
+      feedback(`Error al cargar rutinas: ${errRut.message}`, true);
       rutinasFuerza = [];
+      rutinasHibrido = [];
     } else {
-      rutinasFuerza = rutinas || [];
+      const todas = rutinas || [];
+      rutinasFuerza = todas.filter(r => r.modulo === 'fuerza');
+      rutinasHibrido = todas.filter(r => r.modulo === 'hibrido');
     }
 
-    const { data: regs, error: errRegs } = await supabase
+    // 3. Historial de Fuerza
+    const { data: regsF, error: errRegsF } = await supabase
       .from('registro_fuerza')
       .select('*')
       .eq('alumno_id', perfilAlumno.id)
       .order('creado_en', { ascending: false })
       .limit(200);
 
-    if (errRegs) {
-      feedback(`Error al cargar historial de cargas: ${errRegs.message}`, true);
+    if (errRegsF) {
+      feedback(`Error al cargar historial de fuerza: ${errRegsF.message}`, true);
       historialFuerza = [];
     } else {
-      historialFuerza = regs || [];
+      historialFuerza = regsF || [];
     }
 
-    const { data: sesion, error: errSes } = await supabase
+    // 4. Historial de Híbrido
+    const { data: regsH, error: errRegsH } = await supabase
+      .from('registro_hibrido')
+      .select('*')
+      .eq('alumno_id', perfilAlumno.id)
+      .order('creado_en', { ascending: false })
+      .limit(200);
+
+    if (errRegsH) {
+      feedback(`Error al cargar historial híbrido: ${errRegsH.message}`, true);
+      historialHibrido = [];
+    } else {
+      historialHibrido = regsH || [];
+    }
+
+    // 5. Últimas sesiones (Fuerza e Híbrido)
+    const { data: sesiones } = await supabase
       .from('registro_sesiones')
       .select('*')
       .eq('alumno_id', perfilAlumno.id)
-      .eq('modulo', 'fuerza')
+      .in('modulo', ['fuerza', 'hibrido'])
       .order('creado_en', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(20);
 
-    if (!errSes) {
-      ultimaSesionFuerza = sesion || null;
+    const listaSesiones = sesiones || [];
+    ultimaSesionFuerza = listaSesiones.find(s => s.modulo === 'fuerza') || null;
+    ultimaSesionHibrido = listaSesiones.find(s => s.modulo === 'hibrido') || null;
+
+    // Días Fuerza
+    const diasF = obtenerDiasOrdenados(rutinasFuerza);
+    diaHoyTocaFuerza = calcularHoyToca(diasF, ultimaSesionFuerza);
+    if (!diaActivoFuerza || !diasF.some(d => d.dia === diaActivoFuerza)) {
+      diaActivoFuerza = diaHoyTocaFuerza;
     }
 
-    const diasUnicos = obtenerDiasOrdenados();
-    if (diasUnicos.length > 0) {
-      if (ultimaSesionFuerza) {
-        const idxUltimo = diasUnicos.findIndex(d => d.dia === ultimaSesionFuerza.dia);
-        const idxSiguiente = idxUltimo >= 0 ? (idxUltimo + 1) % diasUnicos.length : 0;
-        diaHoyToca = diasUnicos[idxSiguiente].dia;
-      } else {
-        diaHoyToca = diasUnicos[0].dia;
-      }
-
-      if (!diaActivo || !diasUnicos.some(d => d.dia === diaActivo)) {
-        diaActivo = diaHoyToca;
-      }
-    } else {
-      diaHoyToca = null;
-      diaActivo = null;
+    // Días Híbrido
+    const diasH = obtenerDiasOrdenados(rutinasHibrido);
+    diaHoyTocaHibrido = calcularHoyToca(diasH, ultimaSesionHibrido);
+    if (!diaActivoHibrido || !diasH.some(d => d.dia === diaActivoHibrido)) {
+      diaActivoHibrido = diaHoyTocaHibrido;
     }
-  }
-
-  function obtenerDiasOrdenados() {
-    const mapa = new Map();
-    rutinasFuerza.forEach(item => {
-      const clave = item.dia || 'Día 1';
-      if (!mapa.has(clave)) {
-        mapa.set(clave, { dia: clave, dia_num: item.dia_num ?? 0 });
-      }
-    });
-    return Array.from(mapa.values()).sort((a, b) => a.dia_num - b.dia_num);
   }
 
   function renderNav() {
@@ -178,7 +248,8 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     navEl.querySelectorAll('[data-tab-alumno]').forEach(btn => {
       btn.onclick = () => {
         tabActiva = btn.dataset.tabAlumno;
-        editandoRegistroId = null;
+        editandoFuerzaId = null;
+        editandoHibridoId = null;
         feedback('');
         renderNav();
         renderContenido();
@@ -194,6 +265,11 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       return;
     }
 
+    if (tabActiva === 'hibrido') {
+      renderModuloHibrido(cont);
+      return;
+    }
+
     cont.innerHTML = `
       <div class="card">
         <h3 style="margin-top:0;">Módulo en construcción</h3>
@@ -202,8 +278,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     `;
   }
 
+  // ==================== MÓDULO FUERZA ====================
   function renderModuloFuerza(cont) {
-    const dias = obtenerDiasOrdenados();
+    const dias = obtenerDiasOrdenados(rutinasFuerza);
 
     if (dias.length === 0) {
       cont.innerHTML = `
@@ -215,15 +292,14 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       return;
     }
 
-    const itemsDia = rutinasFuerza.filter(r => (r.dia || 'Día 1') === diaActivo);
-    const diaObj = dias.find(d => d.dia === diaActivo) || { dia: diaActivo, dia_num: 1 };
+    const itemsDia = rutinasFuerza.filter(r => (r.dia || 'Día 1') === diaActivoFuerza);
+    const diaObj = dias.find(d => d.dia === diaActivoFuerza) || { dia: diaActivoFuerza, dia_num: 1 };
 
     cont.innerHTML = `
-      <!-- ENCABEZADO HOY TOCA + SELECTOR DE DÍAS -->
       <div class="card">
         <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
           <div>
-            <span class="badge">Hoy toca: ${esc(diaHoyToca)}</span>
+            <span class="badge">Hoy toca: ${esc(diaHoyTocaFuerza)}</span>
             ${ultimaSesionFuerza ? `<small style="margin-left:8px; opacity:0.75;">Última sesión: ${esc(ultimaSesionFuerza.dia)}</small>` : ''}
           </div>
           ${config.sede?.nombre ? `<small style="opacity:0.75;">Sede: ${esc(config.sede.nombre)}</small>` : ''}
@@ -231,14 +307,13 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         <div class="row" style="gap:8px; flex-wrap:wrap;">
           ${dias.map(d => `
-            <button type="button" data-select-dia="${esc(d.dia)}" class="${d.dia === diaActivo ? '' : 'secondary'}">
-              ${esc(d.dia)}${d.dia === diaHoyToca ? ' ★' : ''}
+            <button type="button" data-select-dia-f="${esc(d.dia)}" class="${d.dia === diaActivoFuerza ? '' : 'secondary'}">
+              ${esc(d.dia)}${d.dia === diaHoyTocaFuerza ? ' ★' : ''}
             </button>
           `).join('')}
         </div>
       </div>
 
-      <!-- TARJETAS DE EJERCICIOS DEL DÍA -->
       ${itemsDia.map(item => {
         const video = item.catalogo?.video_url || item.catalogo?.url_media || '';
         const esAncla = !!item.catalogo?.es_ancla;
@@ -251,7 +326,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         const msRestantes = registroHoy ? msRestantesEdicion(registroHoy.creado_en) : 0;
         const puedeEditar = !!registroHoy && msRestantes > 0;
-        const estaEditando = !!registroHoy && editandoRegistroId === registroHoy.id && puedeEditar;
+        const estaEditando = !!registroHoy && editandoFuerzaId === registroHoy.id && puedeEditar;
         const minRestantes = Math.ceil(msRestantes / 60000);
 
         let bloqueCargaHtml = '';
@@ -270,7 +345,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
               <input name="peso_kg" type="number" step="0.5" min="0" value="${esc(registroHoy.peso_kg)}" required style="width:110px;" />
               <input name="reps" type="number" step="1" min="1" max="100" value="${esc(registroHoy.reps)}" required style="width:90px;" />
               <button type="submit">Guardar cambios</button>
-              <button type="button" class="secondary btn-cancelar-edicion">Cancelar</button>
+              <button type="button" class="secondary btn-cancelar-edicion-f">Cancelar</button>
             </form>
           `;
         } else {
@@ -280,7 +355,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
                 ✓ Registrado hoy: ${esc(registroHoy.peso_kg)} kg × ${esc(registroHoy.reps)} reps${registroHoy.rm_estimado ? ` (1RM: ${esc(registroHoy.rm_estimado)})` : ''}
               </span>
               ${puedeEditar
-                ? `<button type="button" class="secondary btn-editar-registro" data-registro-id="${esc(registroHoy.id)}">Editar (${minRestantes} min)</button>`
+                ? `<button type="button" class="secondary btn-editar-fuerza" data-registro-id="${esc(registroHoy.id)}">Editar (${minRestantes} min)</button>`
                 : `<small style="opacity:0.65;">Bloqueado hasta mañana</small>`
               }
             </div>
@@ -321,31 +396,28 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         `;
       }).join('')}
 
-      <!-- CERRAR SESIÓN DEL DÍA -->
       <div class="card">
-        <h4 style="margin-top:0;">Finalizar ${esc(diaActivo)}</h4>
-        <form id="form-cerrar-sesion" class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-          <select id="ses-rpe" required style="min-width:160px;">
+        <h4 style="margin-top:0;">Finalizar ${esc(diaActivoFuerza)}</h4>
+        <form id="form-cerrar-sesion-f" class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <select id="ses-rpe-f" required style="min-width:160px;">
             <option value="">RPE de la sesión (1-10)...</option>
             ${[1,2,3,4,5,6,7,8,9,10].map(n => `<option value="${n}">RPE ${n}</option>`).join('')}
           </select>
-          <input id="ses-notas" type="text" maxlength="250" placeholder="Notas opcionales (cómo te sentiste, molestias...)" style="flex:1; min-width:200px;" />
-          <button type="submit" id="btn-cerrar-sesion">✓ Finalizar sesión</button>
+          <input id="ses-notas-f" type="text" maxlength="250" placeholder="Notas opcionales (cómo te sentiste, molestias...)" style="flex:1; min-width:200px;" />
+          <button type="submit" id="btn-cerrar-sesion-f">✓ Finalizar sesión</button>
         </form>
       </div>
     `;
 
-    // Selector de día
-    cont.querySelectorAll('[data-select-dia]').forEach(btn => {
+    cont.querySelectorAll('[data-select-dia-f]').forEach(btn => {
       btn.onclick = () => {
-        diaActivo = btn.dataset.selectDia;
-        editandoRegistroId = null;
+        diaActivoFuerza = btn.dataset.selectDiaF;
+        editandoFuerzaId = null;
         feedback('');
         renderModuloFuerza(cont);
       };
     });
 
-    // Guardar Top Set del día
     cont.querySelectorAll('.form-serie-fuerza').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
@@ -360,7 +432,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           .insert({
             alumno_id: perfilAlumno.id,
             rutina_id: form.dataset.rutinaId,
-            dia: diaActivo,
+            dia: diaActivoFuerza,
             ejercicio: form.dataset.ejercicio,
             peso_kg: peso,
             reps,
@@ -368,9 +440,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           });
         btn.disabled = false;
 
-        if (error) {
-          return feedback(`Error al guardar: ${error.message}`, true);
-        }
+        if (error) return feedback(`Error al guardar: ${error.message}`, true);
 
         feedback('Top Set guardado. Tenés 5 minutos si necesitás corregirlo.');
         await cargarDatos();
@@ -378,24 +448,21 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     });
 
-    // Abrir edición (dentro de los 5 min)
-    cont.querySelectorAll('.btn-editar-registro').forEach(btn => {
+    cont.querySelectorAll('.btn-editar-fuerza').forEach(btn => {
       btn.onclick = () => {
-        editandoRegistroId = btn.dataset.registroId;
+        editandoFuerzaId = btn.dataset.registroId;
         feedback('');
         renderModuloFuerza(cont);
       };
     });
 
-    // Cancelar edición
-    cont.querySelectorAll('.btn-cancelar-edicion').forEach(btn => {
+    cont.querySelectorAll('.btn-cancelar-edicion-f').forEach(btn => {
       btn.onclick = () => {
-        editandoRegistroId = null;
+        editandoFuerzaId = null;
         renderModuloFuerza(cont);
       };
     });
 
-    // Guardar edición
     cont.querySelectorAll('.form-editar-fuerza').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
@@ -403,7 +470,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         const regActual = historialFuerza.find(r => r.id === regId);
 
         if (!regActual || msRestantesEdicion(regActual.creado_en) <= 0) {
-          editandoRegistroId = null;
+          editandoFuerzaId = null;
           feedback('Se venció la ventana de 5 minutos para editar este registro.', true);
           renderModuloFuerza(cont);
           return;
@@ -417,33 +484,26 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         btn.disabled = true;
         const { error } = await supabase
           .from('registro_fuerza')
-          .update({
-            peso_kg: peso,
-            reps,
-            rm_estimado: rm
-          })
+          .update({ peso_kg: peso, reps, rm_estimado: rm })
           .eq('id', regId);
         btn.disabled = false;
 
-        if (error) {
-          return feedback(`Error al actualizar: ${error.message}`, true);
-        }
+        if (error) return feedback(`Error al actualizar: ${error.message}`, true);
 
-        editandoRegistroId = null;
+        editandoFuerzaId = null;
         feedback('Registro actualizado correctamente.');
         await cargarDatos();
         renderModuloFuerza(cont);
       };
     });
 
-    // Finalizar sesión y avanzar "Hoy toca"
-    const formCerrar = document.getElementById('form-cerrar-sesion');
+    const formCerrar = document.getElementById('form-cerrar-sesion-f');
     if (formCerrar) {
       formCerrar.onsubmit = async (e) => {
         e.preventDefault();
-        const btn = document.getElementById('btn-cerrar-sesion');
-        const rpe = parseInt(document.getElementById('ses-rpe').value, 10);
-        const notas = document.getElementById('ses-notas').value.trim() || null;
+        const btn = document.getElementById('btn-cerrar-sesion-f');
+        const rpe = parseInt(document.getElementById('ses-rpe-f').value, 10);
+        const notas = document.getElementById('ses-notas-f').value.trim() || null;
 
         btn.disabled = true;
         const { error } = await supabase
@@ -458,15 +518,284 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           });
         btn.disabled = false;
 
-        if (error) {
-          return feedback(`Error al finalizar sesión: ${error.message}`, true);
+        if (error) return feedback(`Error al finalizar sesión: ${error.message}`, true);
+
+        editandoFuerzaId = null;
+        await cargarDatos();
+        diaActivoFuerza = diaHoyTocaFuerza;
+        feedback(`¡Sesión de Fuerza completada! Próxima: ${diaHoyTocaFuerza}.`);
+        renderModuloFuerza(cont);
+      };
+    }
+  }
+
+  // ==================== MÓDULO HÍBRIDO ====================
+  function renderModuloHibrido(cont) {
+    const dias = obtenerDiasOrdenados(rutinasHibrido);
+
+    if (dias.length === 0) {
+      cont.innerHTML = `
+        <div class="card">
+          <h3 style="margin-top:0;">Módulo Híbrido</h3>
+          <p style="opacity:0.75;">Todavía no tenés bloques híbridos asignados. Pedile a tu instructor que cargue tu rutina.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const itemsDia = rutinasHibrido.filter(r => (r.dia || 'Día 1') === diaActivoHibrido);
+    const diaObj = dias.find(d => d.dia === diaActivoHibrido) || { dia: diaActivoHibrido, dia_num: 1 };
+
+    cont.innerHTML = `
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <div>
+            <span class="badge">Hoy toca: ${esc(diaHoyTocaHibrido)}</span>
+            ${ultimaSesionHibrido ? `<small style="margin-left:8px; opacity:0.75;">Última sesión: ${esc(ultimaSesionHibrido.dia)}</small>` : ''}
+          </div>
+          ${config.sede?.nombre ? `<small style="opacity:0.75;">Sede: ${esc(config.sede.nombre)}</small>` : ''}
+        </div>
+
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          ${dias.map(d => `
+            <button type="button" data-select-dia-h="${esc(d.dia)}" class="${d.dia === diaActivoHibrido ? '' : 'secondary'}">
+              ${esc(d.dia)}${d.dia === diaHoyTocaHibrido ? ' ★' : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      ${itemsDia.map(item => {
+        const video = item.catalogo?.video_url || item.catalogo?.url_media || '';
+
+        const regsBloque = historialHibrido.filter(
+          r => r.rutina_id === item.id || (r.ejercicio || '').toLowerCase() === (item.ejercicio || '').toLowerCase()
+        );
+        const registroHoy = regsBloque.find(r => esHoy(r.creado_en));
+        const ultimaAnterior = regsBloque.find(r => !esHoy(r.creado_en));
+
+        const msRestantes = registroHoy ? msRestantesEdicion(registroHoy.creado_en) : 0;
+        const puedeEditar = !!registroHoy && msRestantes > 0;
+        const estaEditando = !!registroHoy && editandoHibridoId === registroHoy.id && puedeEditar;
+        const minRestantes = Math.ceil(msRestantes / 60000);
+
+        let bloqueCargaHtml = '';
+
+        if (!registroHoy) {
+          bloqueCargaHtml = `
+            <form class="form-hibrido row" data-rutina-id="${esc(item.id)}" data-ejercicio-id="${esc(item.ejercicio_id || '')}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input name="tiempo" type="text" maxlength="10" placeholder="Tiempo (ej: 4:30)" style="width:130px;" />
+              <input name="distancia_metros" type="number" step="1" min="0" placeholder="Metros" style="width:100px;" />
+              <input name="repeticiones" type="number" step="1" min="0" placeholder="Reps / Rondas" style="width:120px;" />
+              <button type="submit">+ Guardar marca</button>
+            </form>
+          `;
+        } else if (estaEditando) {
+          bloqueCargaHtml = `
+            <form class="form-editar-hibrido row" data-registro-id="${esc(registroHoy.id)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input name="tiempo" type="text" maxlength="10" value="${esc(formatearSegundos(registroHoy.tiempo_segundos))}" placeholder="Tiempo (mm:ss)" style="width:130px;" />
+              <input name="distancia_metros" type="number" step="1" min="0" value="${esc(registroHoy.distancia_metros ?? '')}" placeholder="Metros" style="width:100px;" />
+              <input name="repeticiones" type="number" step="1" min="0" value="${esc(registroHoy.repeticiones ?? '')}" placeholder="Reps / Rondas" style="width:120px;" />
+              <button type="submit">Guardar cambios</button>
+              <button type="button" class="secondary btn-cancelar-edicion-h">Cancelar</button>
+            </form>
+          `;
+        } else {
+          bloqueCargaHtml = `
+            <div class="row" style="margin-top:12px; gap:10px; align-items:center; flex-wrap:wrap;">
+              <span class="badge">✓ Registrado hoy: ${esc(resumenMarcaHibrido(registroHoy))}</span>
+              ${puedeEditar
+                ? `<button type="button" class="secondary btn-editar-hibrido" data-registro-id="${esc(registroHoy.id)}">Editar (${minRestantes} min)</button>`
+                : `<small style="opacity:0.65;">Bloqueado hasta mañana</small>`
+              }
+            </div>
+          `;
         }
 
-        editandoRegistroId = null;
+        return `
+          <div class="card" style="margin-bottom:12px;">
+            <div class="row" style="justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+              <div>
+                <h4 style="margin:0 0 4px 0;">${esc(item.ejercicio)}</h4>
+                <div class="row" style="gap:10px; flex-wrap:wrap; font-size:0.9rem; opacity:0.85;">
+                  ${item.series ? `<span><strong>Rondas/Bloques:</strong> ${esc(item.series)}</span>` : ''}
+                  ${item.objetivo ? `<span><strong>Metros/Reps:</strong> ${esc(item.objetivo)}</span>` : ''}
+                  ${item.intensidad ? `<span><strong>Formato/Ritmo:</strong> ${esc(item.intensidad)}</span>` : ''}
+                </div>
+                ${item.notas ? `<small style="display:block; margin-top:4px; opacity:0.75;">Nota: ${esc(item.notas)}</small>` : ''}
+              </div>
+              ${video ? `
+                <a href="${esc(video)}" target="_blank" rel="noopener noreferrer">
+                  <button type="button" class="secondary">Ver técnica</button>
+                </a>
+              ` : ''}
+            </div>
+
+            ${ultimaAnterior ? `
+              <div style="margin-top:10px; padding:8px 10px; border-radius:6px; background:rgba(255,255,255,0.04); font-size:0.88rem;">
+                <strong>Última marca:</strong> ${esc(resumenMarcaHibrido(ultimaAnterior))}
+              </div>
+            ` : ''}
+
+            ${bloqueCargaHtml}
+          </div>
+        `;
+      }).join('')}
+
+      <div class="card">
+        <h4 style="margin-top:0;">Finalizar ${esc(diaActivoHibrido)} (Híbrido)</h4>
+        <form id="form-cerrar-sesion-h" class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <select id="ses-rpe-h" required style="min-width:160px;">
+            <option value="">RPE de la sesión (1-10)...</option>
+            ${[1,2,3,4,5,6,7,8,9,10].map(n => `<option value="${n}">RPE ${n}</option>`).join('')}
+          </select>
+          <input id="ses-notas-h" type="text" maxlength="250" placeholder="Notas opcionales (ritmo, sensaciones...)" style="flex:1; min-width:200px;" />
+          <button type="submit" id="btn-cerrar-sesion-h">✓ Finalizar sesión</button>
+        </form>
+      </div>
+    `;
+
+    cont.querySelectorAll('[data-select-dia-h]').forEach(btn => {
+      btn.onclick = () => {
+        diaActivoHibrido = btn.dataset.selectDiaH;
+        editandoHibridoId = null;
+        feedback('');
+        renderModuloHibrido(cont);
+      };
+    });
+
+    cont.querySelectorAll('.form-hibrido').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const tiempoSeg = parsearTiempoASegundos(form.elements.tiempo.value);
+        if (Number.isNaN(tiempoSeg)) {
+          return feedback('Formato de tiempo inválido. Usá mm:ss (ej: 4:30) o segundos (ej: 90).', true);
+        }
+
+        const distVal = form.elements.distancia_metros.value.trim();
+        const repsVal = form.elements.repeticiones.value.trim();
+        const distancia = distVal !== '' ? Number(distVal) : null;
+        const reps = repsVal !== '' ? parseInt(repsVal, 10) : null;
+
+        if (tiempoSeg === null && distancia === null && reps === null) {
+          return feedback('Cargá al menos un dato (tiempo, metros o reps) para guardar.', true);
+        }
+
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('registro_hibrido')
+          .insert({
+            alumno_id: perfilAlumno.id,
+            rutina_id: form.dataset.rutinaId,
+            ejercicio_id: form.dataset.ejercicioId || null,
+            dia: diaActivoHibrido,
+            ejercicio: form.dataset.ejercicio,
+            tiempo_segundos: tiempoSeg,
+            distancia_metros: distancia,
+            repeticiones: reps
+          });
+        btn.disabled = false;
+
+        if (error) return feedback(`Error al guardar marca híbrida: ${error.message}`, true);
+
+        feedback('Marca guardada. Tenés 5 minutos si necesitás corregirla.');
         await cargarDatos();
-        diaActivo = diaHoyToca;
-        feedback(`¡Sesión completada! Próxima sesión: ${diaHoyToca}.`);
-        renderModuloFuerza(cont);
+        renderModuloHibrido(cont);
+      };
+    });
+
+    cont.querySelectorAll('.btn-editar-hibrido').forEach(btn => {
+      btn.onclick = () => {
+        editandoHibridoId = btn.dataset.registroId;
+        feedback('');
+        renderModuloHibrido(cont);
+      };
+    });
+
+    cont.querySelectorAll('.btn-cancelar-edicion-h').forEach(btn => {
+      btn.onclick = () => {
+        editandoHibridoId = null;
+        renderModuloHibrido(cont);
+      };
+    });
+
+    cont.querySelectorAll('.form-editar-hibrido').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const regId = form.dataset.registroId;
+        const regActual = historialHibrido.find(r => r.id === regId);
+
+        if (!regActual || msRestantesEdicion(regActual.creado_en) <= 0) {
+          editandoHibridoId = null;
+          feedback('Se venció la ventana de 5 minutos para editar este registro.', true);
+          renderModuloHibrido(cont);
+          return;
+        }
+
+        const tiempoSeg = parsearTiempoASegundos(form.elements.tiempo.value);
+        if (Number.isNaN(tiempoSeg)) {
+          return feedback('Formato de tiempo inválido. Usá mm:ss (ej: 4:30) o segundos.', true);
+        }
+
+        const distVal = form.elements.distancia_metros.value.trim();
+        const repsVal = form.elements.repeticiones.value.trim();
+        const distancia = distVal !== '' ? Number(distVal) : null;
+        const reps = repsVal !== '' ? parseInt(repsVal, 10) : null;
+
+        if (tiempoSeg === null && distancia === null && reps === null) {
+          return feedback('Cargá al menos un dato para actualizar.', true);
+        }
+
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('registro_hibrido')
+          .update({
+            tiempo_segundos: tiempoSeg,
+            distancia_metros: distancia,
+            repeticiones: reps
+          })
+          .eq('id', regId);
+        btn.disabled = false;
+
+        if (error) return feedback(`Error al actualizar: ${error.message}`, true);
+
+        editandoHibridoId = null;
+        feedback('Marca actualizada correctamente.');
+        await cargarDatos();
+        renderModuloHibrido(cont);
+      };
+    });
+
+    const formCerrar = document.getElementById('form-cerrar-sesion-h');
+    if (formCerrar) {
+      formCerrar.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('btn-cerrar-sesion-h');
+        const rpe = parseInt(document.getElementById('ses-rpe-h').value, 10);
+        const notas = document.getElementById('ses-notas-h').value.trim() || null;
+
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('registro_sesiones')
+          .insert({
+            alumno_id: perfilAlumno.id,
+            modulo: 'hibrido',
+            dia: diaObj.dia,
+            dia_num: diaObj.dia_num,
+            rpe,
+            notas
+          });
+        btn.disabled = false;
+
+        if (error) return feedback(`Error al finalizar sesión híbrida: ${error.message}`, true);
+
+        editandoHibridoId = null;
+        await cargarDatos();
+        diaActivoHibrido = diaHoyTocaHibrido;
+        feedback(`¡Sesión Híbrida completada! Próxima: ${diaHoyTocaHibrido}.`);
+        renderModuloHibrido(cont);
       };
     }
   }
