@@ -8,321 +8,386 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
   "'": '&#39;'
 }[c]));
 
-// Fórmula de Epley para 1RM estimado
-const calcular1RM = (peso, reps) => {
+// Fórmula de Epley (solo para series de hasta 10 reps)
+function calcular1RM(peso, reps) {
   const p = Number(peso);
   const r = Number(reps);
-  if (!p || !r || p <= 0 || r <= 0) return 0;
+  if (!p || p <= 0 || !r || r <= 0 || r > 10) return null;
   if (r === 1) return Math.round(p * 10) / 10;
   return Math.round(p * (1 + r / 30) * 10) / 10;
-};
+}
+
+function esHoy(fechaIso) {
+  if (!fechaIso) return false;
+  const d = new Date(fechaIso);
+  const hoy = new Date();
+  return (
+    d.getFullYear() === hoy.getFullYear() &&
+    d.getMonth() === hoy.getMonth() &&
+    d.getDate() === hoy.getDate()
+  );
+}
 
 export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let config = {};
   let rutinasFuerza = [];
-  let diasAsignados = []; // [{ dia, dia_num, items: [] }]
+  let historialFuerza = [];
+  let ultimaSesionFuerza = null;
   let diaHoyToca = null;
   let diaActivo = null;
-  let mapaVideos = {};    // { nombreNormalizado: video_url }
-  let ultimasCargas = {}; // { nombreNormalizado: { peso_kg, reps, rm_estimado } }
-  let feedbackTimer = null;
+  let tabActiva = 'fuerza';
 
   container.innerHTML = `
     <div class="card row" style="justify-content:space-between; align-items:center;">
       <div>
-        <h2 style="margin:0;">Hola, ${esc(perfilAlumno.nombre)}</h2>
-        <small style="opacity:0.75;">entrena.deb v2 — Portal del Alumno</small>
+        <h2 style="margin:0;">entrena.deb v2 — Portal del Alumno</h2>
+        <small>Hola, <strong>${esc(perfilAlumno.nombre)}</strong> (${esc(perfilAlumno.email)})</small>
       </div>
       <button id="btn-salir" class="secondary">Cerrar sesión</button>
     </div>
 
+    <div id="alumno-nav" class="row" style="margin-bottom:14px; gap:8px; flex-wrap:wrap;"></div>
     <div id="alumno-feedback"></div>
-    <div id="alumno-contenido" class="card">Cargando tu entrenamiento...</div>
+    <div id="alumno-contenido">Cargando tu plan...</div>
   `;
 
   document.getElementById('btn-salir').onclick = onLogout;
 
   const feedback = (texto, esError = false) => {
-    const box = document.getElementById('alumno-feedback');
-    if (feedbackTimer) clearTimeout(feedbackTimer);
-    box.innerHTML = texto ? `<div class="${esError ? 'err' : 'msg'}">${esc(texto)}</div>` : '';
-    if (texto) {
-      feedbackTimer = setTimeout(() => { box.innerHTML = ''; }, 5000);
-    }
+    const el = document.getElementById('alumno-feedback');
+    el.innerHTML = texto ? `<div class="${esError ? 'err' : 'msg'}">${esc(texto)}</div>` : '';
   };
 
   async function cargarDatos() {
-    const [resCfg, resRut, resSes, resFza, resCat] = await Promise.all([
-      supabase
-        .from('alumnos_config')
-        .select('*, sede:sede_id(nombre)')
-        .eq('alumno_id', perfilAlumno.id)
-        .maybeSingle(),
-      supabase
-        .from('rutinas_asignadas')
-        .select('*')
-        .eq('alumno_id', perfilAlumno.id)
-        .eq('modulo', 'fuerza')
-        .eq('activo', true)
-        .order('dia_num', { ascending: true })
-        .order('orden', { ascending: true }),
-      supabase
-        .from('registro_sesiones')
-        .select('dia, dia_num, creado_en')
-        .eq('alumno_id', perfilAlumno.id)
-        .eq('modulo', 'fuerza')
-        .order('creado_en', { ascending: false })
-        .limit(1),
-      supabase
-        .from('registro_fuerza')
-        .select('ejercicio, peso_kg, reps, rm_estimado, creado_en')
-        .eq('alumno_id', perfilAlumno.id)
-        .order('creado_en', { ascending: false })
-        .limit(200),
-      supabase
-        .from('catalogo_ejercicios')
-        .select('nombre, video_url')
-        .not('video_url', 'is', null)
-    ]);
+    // 1. Configuración y módulos habilitados
+    const { data: cfg, error: errCfg } = await supabase
+      .from('alumnos_config')
+      .select('*, sede:sede_id(nombre)')
+      .eq('alumno_id', perfilAlumno.id)
+      .maybeSingle();
 
-    const primerError = resCfg.error || resRut.error || resSes.error || resFza.error;
-    if (primerError) {
-      document.getElementById('alumno-contenido').innerHTML =
-        `<p class="err">Error al cargar tus datos: ${esc(primerError.message)}</p>`;
+    if (errCfg) {
+      feedback(`Error al cargar tu configuración: ${errCfg.message}`, true);
       return;
     }
+    config = cfg || {};
 
-    config = resCfg.data || {};
-    rutinasFuerza = resRut.data || [];
+    // 2. Rutina de fuerza con datos del catálogo (video y ancla)
+    const { data: rutinas, error: errRut } = await supabase
+      .from('rutinas_asignadas')
+      .select('*, catalogo:ejercicio_id(video_url, url_media, es_ancla, grupo_muscular)')
+      .eq('alumno_id', perfilAlumno.id)
+      .eq('modulo', 'fuerza')
+      .eq('activo', true)
+      .order('dia_num', { ascending: true })
+      .order('orden', { ascending: true })
+      .order('created_at', { ascending: true });
 
-    // Mapear videos del catálogo por nombre en minúsculas
-    mapaVideos = {};
-    (resCat.data || []).forEach(e => {
-      if (e.nombre && e.video_url) {
-        mapaVideos[e.nombre.trim().toLowerCase()] = e.video_url;
-      }
-    });
+    if (errRut) {
+      feedback(`Error al cargar rutina de fuerza: ${errRut.message}`, true);
+      rutinasFuerza = [];
+    } else {
+      rutinasFuerza = rutinas || [];
+    }
 
-    // Guardar la última carga registrada de cada ejercicio
-    ultimasCargas = {};
-    (resFza.data || []).forEach(r => {
-      const k = (r.ejercicio || '').trim().toLowerCase();
-      if (k && !ultimasCargas[k]) ultimasCargas[k] = r;
-    });
+    // 3. Últimos registros de fuerza (para referencia de última sesión y series de hoy)
+    const { data: regs, error: errRegs } = await supabase
+      .from('registro_fuerza')
+      .select('*')
+      .eq('alumno_id', perfilAlumno.id)
+      .order('creado_en', { ascending: false })
+      .limit(200);
 
-    // Agrupar ejercicios por día asignado
-    const mapaDias = new Map();
-    diasAsignados = [];
-    rutinasFuerza.forEach(item => {
-      const clave = item.dia || 'Día 1';
-      if (!mapaDias.has(clave)) {
-        const g = { dia: clave, dia_num: item.dia_num || 0, items: [] };
-        mapaDias.set(clave, g);
-        diasAsignados.push(g);
-      }
-      mapaDias.get(clave).items.push(item);
-    });
+    if (errRegs) {
+      feedback(`Error al cargar historial de cargas: ${errRegs.message}`, true);
+      historialFuerza = [];
+    } else {
+      historialFuerza = regs || [];
+    }
 
-    // Calcular cuál es "Hoy toca" según la última sesión completada
-    if (diasAsignados.length > 0) {
-      const ultima = resSes.data?.[0];
-      if (!ultima) {
-        diaHoyToca = diasAsignados[0].dia;
+    // 4. Última sesión completada de fuerza para calcular "Hoy toca"
+    const { data: sesion, error: errSes } = await supabase
+      .from('registro_sesiones')
+      .select('*')
+      .eq('alumno_id', perfilAlumno.id)
+      .eq('modulo', 'fuerza')
+      .order('creado_en', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!errSes) {
+      ultimaSesionFuerza = sesion || null;
+    }
+
+    // Calcular días disponibles y cuál toca hoy
+    const diasUnicos = obtenerDiasOrdenados();
+    if (diasUnicos.length > 0) {
+      if (ultimaSesionFuerza) {
+        const idxUltimo = diasUnicos.findIndex(d => d.dia === ultimaSesionFuerza.dia);
+        const idxSiguiente = idxUltimo >= 0 ? (idxUltimo + 1) % diasUnicos.length : 0;
+        diaHoyToca = diasUnicos[idxSiguiente].dia;
       } else {
-        const idxUltima = diasAsignados.findIndex(d => d.dia === ultima.dia);
-        const idxSiguiente = idxUltima >= 0 ? (idxUltima + 1) % diasAsignados.length : 0;
-        diaHoyToca = diasAsignados[idxSiguiente].dia;
+        diaHoyToca = diasUnicos[0].dia;
       }
-      if (!diaActivo || !diasAsignados.some(d => d.dia === diaActivo)) {
+
+      if (!diaActivo || !diasUnicos.some(d => d.dia === diaActivo)) {
         diaActivo = diaHoyToca;
       }
+    } else {
+      diaHoyToca = null;
+      diaActivo = null;
     }
-
-    renderVista();
   }
 
-  function renderVista() {
+  function obtenerDiasOrdenados() {
+    const mapa = new Map();
+    rutinasFuerza.forEach(item => {
+      const clave = item.dia || 'Día 1';
+      if (!mapa.has(clave)) {
+        mapa.set(clave, { dia: clave, dia_num: item.dia_num ?? 0 });
+      }
+    });
+    return Array.from(mapa.values()).sort((a, b) => a.dia_num - b.dia_num);
+  }
+
+  function renderNav() {
+    const tabs = [
+      config.switch_fuerza && { key: 'fuerza', label: 'Fuerza' },
+      config.switch_hibrido && { key: 'hibrido', label: 'Híbrido' },
+      config.switch_actividad_extra && { key: 'actividad_extra', label: 'Actividad Extra' },
+      config.switch_nutricion && { key: 'nutricion', label: 'Nutrición' },
+      config.switch_mediciones && { key: 'mediciones', label: 'Mediciones' },
+      config.switch_gamificacion && { key: 'gamificacion', label: 'Trofeos' }
+    ].filter(Boolean);
+
+    if (tabs.length > 0 && !tabs.some(t => t.key === tabActiva)) {
+      tabActiva = tabs[0].key;
+    }
+
+    const navEl = document.getElementById('alumno-nav');
+    navEl.innerHTML = tabs.map(t => `
+      <button type="button" data-tab-alumno="${esc(t.key)}" class="${tabActiva === t.key ? '' : 'secondary'}">
+        ${esc(t.label)}
+      </button>
+    `).join('');
+
+    navEl.querySelectorAll('[data-tab-alumno]').forEach(btn => {
+      btn.onclick = () => {
+        tabActiva = btn.dataset.tabAlumno;
+        feedback('');
+        renderNav();
+        renderContenido();
+      };
+    });
+  }
+
+  function renderContenido() {
     const cont = document.getElementById('alumno-contenido');
 
-    if (!config.switch_fuerza) {
-      cont.innerHTML = `
-        <h3 style="margin-top:0;">Módulo de Fuerza desactivado</h3>
-        <p style="opacity:0.8;">Tu instructor todavía no habilitó el módulo de Fuerza en tu cuenta.</p>
-      `;
+    if (tabActiva === 'fuerza') {
+      renderModuloFuerza(cont);
       return;
     }
-
-    if (diasAsignados.length === 0) {
-      cont.innerHTML = `
-        <h3 style="margin-top:0;">Sin rutina asignada</h3>
-        <p style="opacity:0.8;">Todavía no tenés ejercicios cargados en Fuerza. Avisale a tu instructor para que te asigne los días.</p>
-      `;
-      return;
-    }
-
-    const grupoActual = diasAsignados.find(d => d.dia === diaActivo) || diasAsignados[0];
 
     cont.innerHTML = `
-      <!-- PESTAÑAS DE DÍAS CON LEYENDA "HOY TOCA" -->
-      <div class="row" style="gap:10px; align-items:flex-end; flex-wrap:wrap; margin-bottom:18px;">
-        ${diasAsignados.map(d => {
-          const esHoy = d.dia === diaHoyToca;
-          const esActivo = d.dia === grupoActual.dia;
-          return `
-            <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
-              ${esHoy
-                ? '<span class="badge" style="background:#22c55e; color:#052e16; font-weight:700; font-size:0.72rem;">★ Hoy toca</span>'
-                : '<span style="font-size:0.72rem; visibility:hidden;">★</span>'
-              }
-              <button type="button" data-dia-tab="${esc(d.dia)}" class="${esActivo ? '' : 'secondary'}">
-                ${esc(d.dia)}
-              </button>
-            </div>
-          `;
-        }).join('')}
+      <div class="card">
+        <h3 style="margin-top:0;">Módulo en construcción</h3>
+        <p style="opacity:0.75;">Esta sección va a estar disponible muy pronto.</p>
+      </div>
+    `;
+  }
+
+  function renderModuloFuerza(cont) {
+    const dias = obtenerDiasOrdenados();
+
+    if (dias.length === 0) {
+      cont.innerHTML = `
+        <div class="card">
+          <h3 style="margin-top:0;">Módulo de Fuerza</h3>
+          <p style="opacity:0.75;">Todavía no tenés ejercicios asignados. Pedile a tu instructor que cargue tu rutina.</p>
+        </div>
+      `;
+      return;
+    }
+
+    const itemsDia = rutinasFuerza.filter(r => (r.dia || 'Día 1') === diaActivo);
+    const diaObj = dias.find(d => d.dia === diaActivo) || { dia: diaActivo, dia_num: 1 };
+
+    cont.innerHTML = `
+      <!-- ENCABEZADO HOY TOCA + SELECTOR DE DÍAS -->
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <div>
+            <span class="badge">Hoy toca: ${esc(diaHoyToca)}</span>
+            ${ultimaSesionFuerza ? `<small style="margin-left:8px; opacity:0.75;">Última sesión: ${esc(ultimaSesionFuerza.dia)}</small>` : ''}
+          </div>
+          ${config.sede?.nombre ? `<small style="opacity:0.75;">Sede: ${esc(config.sede.nombre)}</small>` : ''}
+        </div>
+
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          ${dias.map(d => `
+            <button type="button" data-select-dia="${esc(d.dia)}" class="${d.dia === diaActivo ? '' : 'secondary'}">
+              ${esc(d.dia)}${d.dia === diaHoyToca ? ' ★' : ''}
+            </button>
+          `).join('')}
+        </div>
       </div>
 
-      <h3 style="margin-top:0;">
-        ${esc(grupoActual.dia)} — Fuerza
-        ${grupoActual.dia === diaHoyToca ? '<span class="badge" style="margin-left:8px;">Hoy toca</span>' : ''}
-      </h3>
+      <!-- TARJETAS DE EJERCICIOS DEL DÍA -->
+      ${itemsDia.map(item => {
+        const video = item.catalogo?.video_url || item.catalogo?.url_media || '';
+        const esAncla = !!item.catalogo?.es_ancla;
 
-      <!-- LISTA DE EJERCICIOS DEL DÍA -->
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        ${grupoActual.items.map(item => {
-          const claveEj = (item.ejercicio || '').trim().toLowerCase();
-          const videoUrl = mapaVideos[claveEj] || null;
-          const ult = ultimasCargas[claveEj];
-          return `
-            <div class="card" style="margin:0; border:1px solid rgba(148,163,184,0.25);">
-              <div class="row" style="justify-content:space-between; align-items:flex-start; gap:8px;">
-                <div>
-                  <strong style="font-size:1.05rem;">${esc(item.ejercicio)}</strong>
-                  <div style="margin-top:4px; opacity:0.85; font-size:0.9rem;">
-                    ${item.series ? `<span class="badge">${esc(item.series)} series</span>` : ''}
-                    ${item.objetivo ? `<span class="badge">${esc(item.objetivo)}</span>` : ''}
-                    ${item.intensidad ? `<span class="badge">${esc(item.intensidad)}</span>` : ''}
-                  </div>
-                  ${item.notas ? `<p style="margin:6px 0 0 0; font-size:0.85rem; opacity:0.8;">Nota: ${esc(item.notas)}</p>` : ''}
+        // Historial de este ejercicio (por rutina_id o nombre)
+        const regsEj = historialFuerza.filter(
+          r => r.rutina_id === item.id || (r.ejercicio || '').toLowerCase() === (item.ejercicio || '').toLowerCase()
+        );
+        const seriesHoy = regsEj.filter(r => esHoy(r.creado_en)).reverse();
+        const ultimaAnterior = regsEj.find(r => !esHoy(r.creado_en));
+
+        return `
+          <div class="card" style="margin-bottom:12px;">
+            <div class="row" style="justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+              <div>
+                <h4 style="margin:0 0 4px 0;">
+                  ${esc(item.ejercicio)}
+                  ${esAncla ? '<span class="badge" style="margin-left:6px;">★ Ancla</span>' : ''}
+                </h4>
+                <div class="row" style="gap:10px; flex-wrap:wrap; font-size:0.9rem; opacity:0.85;">
+                  ${item.series ? `<span><strong>Series:</strong> ${esc(item.series)}</span>` : ''}
+                  ${item.objetivo ? `<span><strong>Reps:</strong> ${esc(item.objetivo)}</span>` : ''}
+                  ${item.intensidad ? `<span><strong>RIR/Carga:</strong> ${esc(item.intensidad)}</span>` : ''}
                 </div>
-                ${videoUrl
-                  ? `<a href="${esc(videoUrl)}" target="_blank" rel="noopener noreferrer" class="badge" style="text-decoration:none; white-space:nowrap;">▶ Ver video</a>`
-                  : ''
-                }
+                ${item.notas ? `<small style="display:block; margin-top:4px; opacity:0.75;">Nota: ${esc(item.notas)}</small>` : ''}
               </div>
-
-              ${ult
-                ? `<small style="display:block; margin-top:8px; opacity:0.75;">Última carga: <strong>${esc(ult.peso_kg)} kg × ${esc(ult.reps)} reps</strong> (1RM est.: ${esc(ult.rm_estimado)} kg)</small>`
-                : `<small style="display:block; margin-top:8px; opacity:0.6;">Sin cargas previas registradas</small>`
-              }
-
-              <form class="row form-carga-ej" data-rutina-id="${esc(item.id)}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:10px; gap:8px; align-items:center;">
-                <input type="number" step="0.5" min="0" name="peso" placeholder="Peso (kg)" value="${ult ? esc(ult.peso_kg) : ''}" required style="width:110px;" />
-                <input type="number" step="1" min="1" name="reps" placeholder="Reps" value="${ult ? esc(ult.reps) : ''}" required style="width:90px;" />
-                <small class="rm-preview" style="min-width:95px; opacity:0.85;"></small>
-                <button type="submit">Guardar serie</button>
-              </form>
+              ${video ? `
+                <a href="${esc(video)}" target="_blank" rel="noopener noreferrer">
+                  <button type="button" class="secondary">Ver técnica</button>
+                </a>
+              ` : ''}
             </div>
-          `;
-        }).join('')}
-      </div>
 
-      <!-- CIERRE DE SESIÓN -->
-      <div class="card" style="margin-top:18px; border:1px solid #38bdf8;">
-        <h4 style="margin-top:0;">Finalizar ${esc(grupoActual.dia)}</h4>
-        <form id="form-cerrar-sesion" class="row" style="gap:10px; align-items:center; flex-wrap:wrap;">
-          <label for="sesion-rpe">Esfuerzo (RPE 1-10):</label>
-          <select id="sesion-rpe" required style="width:90px;">
-            <option value="6">6 - Moderado</option>
-            <option value="7">7 - Firme</option>
-            <option value="8" selected>8 - Exigente</option>
-            <option value="9">9 - Muy duro</option>
-            <option value="10">10 - Al límite</option>
-            <option value="5">5 - Liviano</option>
-            <option value="4">4 - Suave</option>
-            <option value="3">3 - Muy suave</option>
+            ${ultimaAnterior ? `
+              <div style="margin-top:10px; padding:8px 10px; border-radius:6px; background:rgba(255,255,255,0.04); font-size:0.88rem;">
+                <strong>Última sesión:</strong> ${esc(ultimaAnterior.peso_kg)} kg × ${esc(ultimaAnterior.reps)} reps
+                ${ultimaAnterior.rm_estimado ? ` · <span class="badge">1RM est: ${esc(ultimaAnterior.rm_estimado)} kg</span>` : ''}
+              </div>
+            ` : ''}
+
+            <!-- FORMULARIO SERIE A SERIE -->
+            <form class="form-serie-fuerza row" data-rutina-id="${esc(item.id)}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input name="peso_kg" type="number" step="0.5" min="0" placeholder="Peso (kg)" required style="width:110px;" />
+              <input name="reps" type="number" step="1" min="1" max="100" placeholder="Reps" required style="width:90px;" />
+              <button type="submit">+ Guardar serie</button>
+            </form>
+
+            ${seriesHoy.length > 0 ? `
+              <div style="margin-top:10px;">
+                <small style="opacity:0.75; display:block; margin-bottom:4px;">Series registradas hoy:</small>
+                <div class="row" style="gap:6px; flex-wrap:wrap;">
+                  ${seriesHoy.map((s, idx) => `
+                    <span class="badge">
+                      S${idx + 1}: ${esc(s.peso_kg)}kg × ${esc(s.reps)}${s.rm_estimado ? ` (1RM: ${esc(s.rm_estimado)})` : ''}
+                    </span>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('')}
+
+      <!-- CERRAR SESIÓN DEL DÍA -->
+      <div class="card">
+        <h4 style="margin-top:0;">Finalizar ${esc(diaActivo)}</h4>
+        <form id="form-cerrar-sesion" class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <select id="ses-rpe" required style="min-width:160px;">
+            <option value="">RPE de la sesión (1-10)...</option>
+            ${[1,2,3,4,5,6,7,8,9,10].map(n => `<option value="${n}">RPE ${n}</option>`).join('')}
           </select>
-          <input id="sesion-notas" type="text" maxlength="200" placeholder="¿Cómo te sentiste hoy? (opcional)" style="flex:1; min-width:200px;" />
-          <button type="submit" id="btn-cerrar-sesion">✓ Completar ${esc(grupoActual.dia)}</button>
+          <input id="ses-notas" type="text" maxlength="250" placeholder="Notas opcionales (cómo te sentiste, molestias...)" style="flex:1; min-width:200px;" />
+          <button type="submit" id="btn-cerrar-sesion">✓ Finalizar sesión</button>
         </form>
       </div>
     `;
 
-    // Cambiar de pestaña de día
-    document.querySelectorAll('[data-dia-tab]').forEach(btn => {
+    // Selector de día
+    cont.querySelectorAll('[data-select-dia]').forEach(btn => {
       btn.onclick = () => {
-        diaActivo = btn.dataset.diaTab;
-        renderVista();
+        diaActivo = btn.dataset.selectDia;
+        feedback('');
+        renderModuloFuerza(cont);
       };
     });
 
-    // Cálculo en vivo de 1RM y guardado por ejercicio
-    document.querySelectorAll('.form-carga-ej').forEach(form => {
-      const inPeso = form.querySelector('[name="peso"]');
-      const inReps = form.querySelector('[name="reps"]');
-      const preview = form.querySelector('.rm-preview');
-
-      const actualizarPreview = () => {
-        const rm = calcular1RM(inPeso.value, inReps.value);
-        preview.textContent = rm > 0 ? `1RM est.: ${rm} kg` : '';
-      };
-      inPeso.oninput = actualizarPreview;
-      inReps.oninput = actualizarPreview;
-      actualizarPreview();
-
+    // Guardar serie individual
+    cont.querySelectorAll('.form-serie-fuerza').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
-        const peso_kg = Number(inPeso.value);
-        const reps = Number(inReps.value);
-        const rm_estimado = calcular1RM(peso_kg, reps);
-        const ejercicio = form.dataset.ejercicio;
         const btn = form.querySelector('button[type="submit"]');
+        const peso = Number(form.elements.peso_kg.value);
+        const reps = parseInt(form.elements.reps.value, 10);
+        const rm = calcular1RM(peso, reps);
 
         btn.disabled = true;
-        const { error } = await supabase.from('registro_fuerza').insert({
-          alumno_id: perfilAlumno.id,
-          rutina_id: form.dataset.rutinaId,
-          dia: grupoActual.dia,
-          ejercicio,
-          peso_kg,
-          reps,
-          rm_estimado
-        });
+        const { error } = await supabase
+          .from('registro_fuerza')
+          .insert({
+            alumno_id: perfilAlumno.id,
+            rutina_id: form.dataset.rutinaId,
+            dia: diaActivo,
+            ejercicio: form.dataset.ejercicio,
+            peso_kg: peso,
+            reps,
+            rm_estimado: rm
+          });
         btn.disabled = false;
 
-        if (error) return feedback(`Error al guardar serie: ${error.message}`, true);
+        if (error) {
+          return feedback(`Error al guardar serie: ${error.message}`, true);
+        }
 
-        ultimasCargas[ejercicio.trim().toLowerCase()] = { peso_kg, reps, rm_estimado };
-        feedback(`Guardado: ${ejercicio} — ${peso_kg} kg × ${reps} (1RM est.: ${rm_estimado} kg).`);
-        renderVista();
+        feedback(`Serie guardada (${peso} kg × ${reps} reps${rm ? ` · 1RM est: ${rm} kg` : ''}).`);
+        await cargarDatos();
+        renderModuloFuerza(cont);
       };
     });
 
-    // Finalizar entrenamiento del día y avanzar "Hoy toca"
-    document.getElementById('form-cerrar-sesion').onsubmit = async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById('btn-cerrar-sesion');
-      const rpe = Number(document.getElementById('sesion-rpe').value);
-      const notas = document.getElementById('sesion-notas').value.trim() || null;
+    // Finalizar sesión y avanzar "Hoy toca"
+    const formCerrar = document.getElementById('form-cerrar-sesion');
+    if (formCerrar) {
+      formCerrar.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('btn-cerrar-sesion');
+        const rpe = parseInt(document.getElementById('ses-rpe').value, 10);
+        const notas = document.getElementById('ses-notas').value.trim() || null;
 
-      btn.disabled = true;
-      const { error } = await supabase.from('registro_sesiones').insert({
-        alumno_id: perfilAlumno.id,
-        modulo: 'fuerza',
-        dia: grupoActual.dia,
-        dia_num: grupoActual.dia_num,
-        rpe,
-        notas
-      });
-      btn.disabled = false;
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('registro_sesiones')
+          .insert({
+            alumno_id: perfilAlumno.id,
+            modulo: 'fuerza',
+            dia: diaObj.dia,
+            dia_num: diaObj.dia_num,
+            rpe,
+            notas
+          });
+        btn.disabled = false;
 
-      if (error) return feedback(`Error al completar sesión: ${error.message}`, true);
+        if (error) {
+          return feedback(`Error al finalizar sesión: ${error.message}`, true);
+        }
 
-      feedback(`¡${grupoActual.dia} completado! Ya actualizamos cuál día toca la próxima.`);
-      diaActivo = null; // Para que se posicione automáticamente en el nuevo "Hoy toca"
-      await cargarDatos();
-    };
+        await cargarDatos();
+        diaActivo = diaHoyToca;
+        feedback(`¡Sesión completada! Próxima sesión: ${diaHoyToca}.`);
+        renderModuloFuerza(cont);
+      };
+    }
   }
 
   await cargarDatos();
+  renderNav();
+  renderContenido();
 }
