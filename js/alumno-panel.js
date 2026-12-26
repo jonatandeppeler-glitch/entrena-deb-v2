@@ -108,7 +108,30 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let diaActivoHibrido = null;
   let editandoHibridoId = null;
 
+  // Cronómetros activos por rutinaId: { acumuladoMs, inicioMs, intervalId }
+  const cronometros = new Map();
+
   let tabActiva = 'fuerza';
+
+  function detenerCronometro(id) {
+    const c = cronometros.get(id);
+    if (!c) return;
+    if (c.intervalId) {
+      clearInterval(c.intervalId);
+      c.intervalId = null;
+    }
+    if (c.inicioMs != null) {
+      c.acumuladoMs += Date.now() - c.inicioMs;
+      c.inicioMs = null;
+    }
+  }
+
+  function limpiarTodosCronometros() {
+    cronometros.forEach((c) => {
+      if (c.intervalId) clearInterval(c.intervalId);
+    });
+    cronometros.clear();
+  }
 
   container.innerHTML = `
     <div class="card row" style="justify-content:space-between; align-items:center;">
@@ -124,7 +147,10 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     <div id="alumno-contenido">Cargando tu plan...</div>
   `;
 
-  document.getElementById('btn-salir').onclick = onLogout;
+  document.getElementById('btn-salir').onclick = () => {
+    limpiarTodosCronometros();
+    onLogout();
+  };
 
   const feedback = (texto, esError = false) => {
     const el = document.getElementById('alumno-feedback');
@@ -247,6 +273,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
     navEl.querySelectorAll('[data-tab-alumno]').forEach(btn => {
       btn.onclick = () => {
+        limpiarTodosCronometros();
         tabActiva = btn.dataset.tabAlumno;
         editandoFuerzaId = null;
         editandoHibridoId = null;
@@ -531,6 +558,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
   // ==================== MÓDULO HÍBRIDO ====================
   function renderModuloHibrido(cont) {
+    limpiarTodosCronometros();
     const dias = obtenerDiasOrdenados(rutinasHibrido);
 
     if (dias.length === 0) {
@@ -584,7 +612,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         if (!registroHoy) {
           bloqueCargaHtml = `
             <form class="form-hibrido row" data-rutina-id="${esc(item.id)}" data-ejercicio-id="${esc(item.ejercicio_id || '')}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
-              <input name="tiempo" type="text" maxlength="10" placeholder="Tiempo (ej: 4:30)" style="width:130px;" />
+              <button type="button" class="secondary btn-crono-toggle" data-crono-id="${esc(item.id)}">⏱ Iniciar</button>
+              <button type="button" class="secondary btn-crono-reset" data-crono-id="${esc(item.id)}" title="Reiniciar cronómetro">↺</button>
+              <input name="tiempo" type="text" maxlength="10" placeholder="Tiempo (0:00)" style="width:120px;" />
               <input name="distancia_metros" type="number" step="1" min="0" placeholder="Metros" style="width:100px;" />
               <input name="repeticiones" type="number" step="1" min="0" placeholder="Reps / Rondas" style="width:120px;" />
               <button type="submit">+ Guardar marca</button>
@@ -593,7 +623,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         } else if (estaEditando) {
           bloqueCargaHtml = `
             <form class="form-editar-hibrido row" data-registro-id="${esc(registroHoy.id)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
-              <input name="tiempo" type="text" maxlength="10" value="${esc(formatearSegundos(registroHoy.tiempo_segundos))}" placeholder="Tiempo (mm:ss)" style="width:130px;" />
+              <input name="tiempo" type="text" maxlength="10" value="${esc(formatearSegundos(registroHoy.tiempo_segundos))}" placeholder="Tiempo (mm:ss)" style="width:120px;" />
               <input name="distancia_metros" type="number" step="1" min="0" value="${esc(registroHoy.distancia_metros ?? '')}" placeholder="Metros" style="width:100px;" />
               <input name="repeticiones" type="number" step="1" min="0" value="${esc(registroHoy.repeticiones ?? '')}" placeholder="Reps / Rondas" style="width:120px;" />
               <button type="submit">Guardar cambios</button>
@@ -664,9 +694,71 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     });
 
+    // Cronómetro: Iniciar / Pausar
+    cont.querySelectorAll('.btn-crono-toggle').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.cronoId;
+        const form = btn.closest('form');
+        const inputTiempo = form.elements.tiempo;
+
+        let c = cronometros.get(id);
+        if (!c) {
+          c = { acumuladoMs: 0, inicioMs: null, intervalId: null };
+          cronometros.set(id, c);
+        }
+
+        if (c.inicioMs == null) {
+          // Arrancar
+          c.inicioMs = Date.now();
+          btn.textContent = '⏸ Pausar';
+          btn.classList.remove('secondary');
+
+          const actualizar = () => {
+            const totalSeg = Math.floor((c.acumuladoMs + (Date.now() - c.inicioMs)) / 1000);
+            inputTiempo.value = formatearSegundos(totalSeg);
+          };
+          actualizar();
+          c.intervalId = setInterval(actualizar, 250);
+        } else {
+          // Pausar
+          detenerCronometro(id);
+          inputTiempo.value = formatearSegundos(Math.floor(c.acumuladoMs / 1000));
+          btn.textContent = '⏱ Seguir';
+          btn.classList.add('secondary');
+        }
+      };
+    });
+
+    // Cronómetro: Reiniciar
+    cont.querySelectorAll('.btn-crono-reset').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.dataset.cronoId;
+        const form = btn.closest('form');
+        const btnToggle = form.querySelector('.btn-crono-toggle');
+
+        detenerCronometro(id);
+        cronometros.delete(id);
+        form.elements.tiempo.value = '';
+        if (btnToggle) {
+          btnToggle.textContent = '⏱ Iniciar';
+          btnToggle.classList.add('secondary');
+        }
+      };
+    });
+
+    // Guardar marca híbrida
     cont.querySelectorAll('.form-hibrido').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
+        const id = form.dataset.rutinaId;
+
+        // Si el cronómetro de este ejercicio estaba corriendo, frenarlo y fijar el tiempo
+        const c = cronometros.get(id);
+        if (c && c.inicioMs != null) {
+          detenerCronometro(id);
+          form.elements.tiempo.value = formatearSegundos(Math.floor(c.acumuladoMs / 1000));
+        }
+
         const tiempoSeg = parsearTiempoASegundos(form.elements.tiempo.value);
         if (Number.isNaN(tiempoSeg)) {
           return feedback('Formato de tiempo inválido. Usá mm:ss (ej: 4:30) o segundos (ej: 90).', true);
@@ -687,7 +779,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           .from('registro_hibrido')
           .insert({
             alumno_id: perfilAlumno.id,
-            rutina_id: form.dataset.rutinaId,
+            rutina_id: id,
             ejercicio_id: form.dataset.ejercicioId || null,
             dia: diaActivoHibrido,
             ejercicio: form.dataset.ejercicio,
