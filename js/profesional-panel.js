@@ -40,6 +40,7 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
   let moduloRutinaActivo = 'fuerza';
   let diaSeleccionado = 'Día 1';
   let rutinasAlumno = [];
+  let catalogoEjercicios = [];
 
   const esNutri = perfilProfe.rol === 'nutricionista';
   const switchesPermitidos = MODULOS_POR_ROL[perfilProfe.rol] || [];
@@ -95,6 +96,20 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
   document.getElementById('profe-nav-ficha').onclick = () => {
     if (alumnoSeleccionado) cambiarTab('ficha');
   };
+
+  async function cargarCatalogo() {
+    const { data, error } = await supabase
+      .from('catalogo_ejercicios')
+      .select('id, nombre, modulo')
+      .order('nombre', { ascending: true });
+
+    if (error) {
+      feedback(`Error al cargar catálogo de ejercicios: ${error.message}`, true);
+      catalogoEjercicios = [];
+      return;
+    }
+    catalogoEjercicios = data || [];
+  }
 
   function renderLista() {
     const q = busqueda.toLowerCase();
@@ -217,10 +232,15 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
       moduloRutinaActivo = activosEntreno[0].key;
     }
 
+    const usaCatalogo = moduloRutinaActivo === 'fuerza' || moduloRutinaActivo === 'hibrido';
+    const ejerciciosModulo = usaCatalogo
+      ? catalogoEjercicios.filter(e => (e.modulo || '').toLowerCase() === moduloRutinaActivo)
+      : [];
+
     const configCampos = {
       fuerza: {
         titulo: 'Rutina de Fuerza',
-        phEjercicio: 'Ej: Press banca plano / Sentadilla',
+        phEjercicio: `Buscar en catálogo de Fuerza (${ejerciciosModulo.length})...`,
         phSeries: 'Ej: 4',
         phObjetivo: 'Ej: 8-10 reps',
         phIntensidad: 'Ej: RIR 1-2',
@@ -230,7 +250,7 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
       },
       hibrido: {
         titulo: 'Bloques de Híbrido',
-        phEjercicio: 'Ej: SkiErg / Sled Push / Wall Balls',
+        phEjercicio: `Buscar en catálogo Híbrido (${ejerciciosModulo.length})...`,
         phSeries: 'Ej: 4 rondas',
         phObjetivo: 'Ej: 500m o 30 reps',
         phIntensidad: 'Ej: Ritmo fuerte / EMOM',
@@ -289,7 +309,20 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
                   <option value="${esc(d.label)}" ${diaSeleccionado === d.label ? 'selected' : ''}>${esc(d.label)}</option>
                 `).join('')}
               </select>
-              <input id="rut-ejercicio" type="text" maxlength="120" placeholder="${esc(cfg.phEjercicio)}" required style="flex:2; min-width:200px;" />
+              <input
+                id="rut-ejercicio"
+                type="text"
+                maxlength="120"
+                ${usaCatalogo ? 'list="catalogo-ejercicios-list" autocomplete="off"' : ''}
+                placeholder="${esc(cfg.phEjercicio)}"
+                required
+                style="flex:2; min-width:200px;"
+              />
+              ${usaCatalogo ? `
+                <datalist id="catalogo-ejercicios-list">
+                  ${ejerciciosModulo.map(ej => `<option value="${esc(ej.nombre)}"></option>`).join('')}
+                </datalist>
+              ` : ''}
               <input id="rut-series" type="text" maxlength="40" placeholder="${esc(cfg.lblSeries)} (${esc(cfg.phSeries)})" style="flex:1; min-width:110px;" />
               <input id="rut-objetivo" type="text" maxlength="60" placeholder="${esc(cfg.lblObjetivo)} (${esc(cfg.phObjetivo)})" style="flex:1; min-width:120px;" />
               <input id="rut-intensidad" type="text" maxlength="60" placeholder="${esc(cfg.lblIntensidad)} (${esc(cfg.phIntensidad)})" style="flex:1; min-width:120px;" />
@@ -319,7 +352,10 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
                 <tbody>
                   ${grupo.items.map(item => `
                     <tr>
-                      <td><strong>${esc(item.ejercicio)}</strong></td>
+                      <td>
+                        <strong>${esc(item.ejercicio)}</strong>
+                        ${usaCatalogo && !item.ejercicio_id ? '<br/><small style="opacity:0.6;">(Sin vínculo a catálogo)</small>' : ''}
+                      </td>
                       <td>${esc(item.series || '-')}</td>
                       <td>${esc(item.objetivo || '-')}</td>
                       <td>${esc(item.intensidad || '-')}</td>
@@ -413,6 +449,21 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
           const diaValor = document.getElementById('rut-dia').value;
           diaSeleccionado = diaValor;
 
+          const textoEjercicio = document.getElementById('rut-ejercicio').value.trim();
+          let ejercicioId = null;
+          let nombreFinal = textoEjercicio;
+
+          if (usaCatalogo) {
+            const match = ejerciciosModulo.find(
+              ej => (ej.nombre || '').trim().toLowerCase() === textoEjercicio.toLowerCase()
+            );
+            if (!match) {
+              return feedback('Elegí un ejercicio de la lista del catálogo para vincular su video e historial.', true);
+            }
+            ejercicioId = match.id;
+            nombreFinal = match.nombre;
+          }
+
           const opcionDia = DIAS_OPCIONES.find(d => d.label === diaValor);
           const diaNum = opcionDia ? opcionDia.num : 0;
 
@@ -428,7 +479,8 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
             modulo: moduloRutinaActivo,
             dia: diaValor,
             dia_num: diaNum,
-            ejercicio: document.getElementById('rut-ejercicio').value.trim(),
+            ejercicio_id: ejercicioId,
+            ejercicio: nombreFinal,
             series: document.getElementById('rut-series').value.trim() || null,
             objetivo: document.getElementById('rut-objetivo').value.trim() || null,
             intensidad: document.getElementById('rut-intensidad').value.trim() || null,
@@ -516,5 +568,8 @@ export async function renderProfesionalPanel(container, perfilProfe, onLogout) {
     renderLista();
   }
 
+  if (!esNutri) {
+    await cargarCatalogo();
+  }
   await cargarMisAlumnos();
 }
