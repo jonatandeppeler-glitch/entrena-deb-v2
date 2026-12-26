@@ -8,6 +8,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
   "'": '&#39;'
 }[c]));
 
+const VENTANA_EDICION_MS = 5 * 60 * 1000; // 5 minutos
+
 // Fórmula de Epley (solo para series de hasta 10 reps)
 function calcular1RM(peso, reps) {
   const p = Number(peso);
@@ -28,6 +30,12 @@ function esHoy(fechaIso) {
   );
 }
 
+function msRestantesEdicion(fechaIso) {
+  if (!fechaIso) return 0;
+  const diff = Date.now() - new Date(fechaIso).getTime();
+  return Math.max(0, VENTANA_EDICION_MS - diff);
+}
+
 export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let config = {};
   let rutinasFuerza = [];
@@ -36,6 +44,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let diaHoyToca = null;
   let diaActivo = null;
   let tabActiva = 'fuerza';
+  let editandoRegistroId = null;
 
   container.innerHTML = `
     <div class="card row" style="justify-content:space-between; align-items:center;">
@@ -59,7 +68,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   };
 
   async function cargarDatos() {
-    // 1. Configuración y módulos habilitados
     const { data: cfg, error: errCfg } = await supabase
       .from('alumnos_config')
       .select('*, sede:sede_id(nombre)')
@@ -72,7 +80,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     }
     config = cfg || {};
 
-    // 2. Rutina de fuerza con datos del catálogo (video y ancla)
     const { data: rutinas, error: errRut } = await supabase
       .from('rutinas_asignadas')
       .select('*, catalogo:ejercicio_id(video_url, url_media, es_ancla, grupo_muscular)')
@@ -90,7 +97,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       rutinasFuerza = rutinas || [];
     }
 
-    // 3. Últimos registros de fuerza (para referencia de última sesión y series de hoy)
     const { data: regs, error: errRegs } = await supabase
       .from('registro_fuerza')
       .select('*')
@@ -105,7 +111,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       historialFuerza = regs || [];
     }
 
-    // 4. Última sesión completada de fuerza para calcular "Hoy toca"
     const { data: sesion, error: errSes } = await supabase
       .from('registro_sesiones')
       .select('*')
@@ -119,7 +124,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       ultimaSesionFuerza = sesion || null;
     }
 
-    // Calcular días disponibles y cuál toca hoy
     const diasUnicos = obtenerDiasOrdenados();
     if (diasUnicos.length > 0) {
       if (ultimaSesionFuerza) {
@@ -174,6 +178,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     navEl.querySelectorAll('[data-tab-alumno]').forEach(btn => {
       btn.onclick = () => {
         tabActiva = btn.dataset.tabAlumno;
+        editandoRegistroId = null;
         feedback('');
         renderNav();
         renderContenido();
@@ -238,12 +243,49 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         const video = item.catalogo?.video_url || item.catalogo?.url_media || '';
         const esAncla = !!item.catalogo?.es_ancla;
 
-        // Historial de este ejercicio (por rutina_id o nombre)
         const regsEj = historialFuerza.filter(
           r => r.rutina_id === item.id || (r.ejercicio || '').toLowerCase() === (item.ejercicio || '').toLowerCase()
         );
-        const seriesHoy = regsEj.filter(r => esHoy(r.creado_en)).reverse();
+        const registroHoy = regsEj.find(r => esHoy(r.creado_en));
         const ultimaAnterior = regsEj.find(r => !esHoy(r.creado_en));
+
+        const msRestantes = registroHoy ? msRestantesEdicion(registroHoy.creado_en) : 0;
+        const puedeEditar = !!registroHoy && msRestantes > 0;
+        const estaEditando = !!registroHoy && editandoRegistroId === registroHoy.id && puedeEditar;
+        const minRestantes = Math.ceil(msRestantes / 60000);
+
+        let bloqueCargaHtml = '';
+
+        if (!registroHoy) {
+          bloqueCargaHtml = `
+            <form class="form-serie-fuerza row" data-rutina-id="${esc(item.id)}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input name="peso_kg" type="number" step="0.5" min="0" placeholder="Peso (kg)" required style="width:110px;" />
+              <input name="reps" type="number" step="1" min="1" max="100" placeholder="Reps" required style="width:90px;" />
+              <button type="submit">+ Guardar Top Set</button>
+            </form>
+          `;
+        } else if (estaEditando) {
+          bloqueCargaHtml = `
+            <form class="form-editar-fuerza row" data-registro-id="${esc(registroHoy.id)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
+              <input name="peso_kg" type="number" step="0.5" min="0" value="${esc(registroHoy.peso_kg)}" required style="width:110px;" />
+              <input name="reps" type="number" step="1" min="1" max="100" value="${esc(registroHoy.reps)}" required style="width:90px;" />
+              <button type="submit">Guardar cambios</button>
+              <button type="button" class="secondary btn-cancelar-edicion">Cancelar</button>
+            </form>
+          `;
+        } else {
+          bloqueCargaHtml = `
+            <div class="row" style="margin-top:12px; gap:10px; align-items:center; flex-wrap:wrap;">
+              <span class="badge">
+                ✓ Registrado hoy: ${esc(registroHoy.peso_kg)} kg × ${esc(registroHoy.reps)} reps${registroHoy.rm_estimado ? ` (1RM: ${esc(registroHoy.rm_estimado)})` : ''}
+              </span>
+              ${puedeEditar
+                ? `<button type="button" class="secondary btn-editar-registro" data-registro-id="${esc(registroHoy.id)}">Editar (${minRestantes} min)</button>`
+                : `<small style="opacity:0.65;">Bloqueado hasta mañana</small>`
+              }
+            </div>
+          `;
+        }
 
         return `
           <div class="card" style="margin-bottom:12px;">
@@ -274,25 +316,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
               </div>
             ` : ''}
 
-            <!-- FORMULARIO SERIE A SERIE -->
-            <form class="form-serie-fuerza row" data-rutina-id="${esc(item.id)}" data-ejercicio="${esc(item.ejercicio)}" style="margin-top:12px; gap:8px; flex-wrap:wrap; align-items:center;">
-              <input name="peso_kg" type="number" step="0.5" min="0" placeholder="Peso (kg)" required style="width:110px;" />
-              <input name="reps" type="number" step="1" min="1" max="100" placeholder="Reps" required style="width:90px;" />
-              <button type="submit">+ Guardar serie</button>
-            </form>
-
-            ${seriesHoy.length > 0 ? `
-              <div style="margin-top:10px;">
-                <small style="opacity:0.75; display:block; margin-bottom:4px;">Series registradas hoy:</small>
-                <div class="row" style="gap:6px; flex-wrap:wrap;">
-                  ${seriesHoy.map((s, idx) => `
-                    <span class="badge">
-                      S${idx + 1}: ${esc(s.peso_kg)}kg × ${esc(s.reps)}${s.rm_estimado ? ` (1RM: ${esc(s.rm_estimado)})` : ''}
-                    </span>
-                  `).join('')}
-                </div>
-              </div>
-            ` : ''}
+            ${bloqueCargaHtml}
           </div>
         `;
       }).join('')}
@@ -315,12 +339,13 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     cont.querySelectorAll('[data-select-dia]').forEach(btn => {
       btn.onclick = () => {
         diaActivo = btn.dataset.selectDia;
+        editandoRegistroId = null;
         feedback('');
         renderModuloFuerza(cont);
       };
     });
 
-    // Guardar serie individual
+    // Guardar Top Set del día
     cont.querySelectorAll('.form-serie-fuerza').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
@@ -344,10 +369,68 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         btn.disabled = false;
 
         if (error) {
-          return feedback(`Error al guardar serie: ${error.message}`, true);
+          return feedback(`Error al guardar: ${error.message}`, true);
         }
 
-        feedback(`Serie guardada (${peso} kg × ${reps} reps${rm ? ` · 1RM est: ${rm} kg` : ''}).`);
+        feedback('Top Set guardado. Tenés 5 minutos si necesitás corregirlo.');
+        await cargarDatos();
+        renderModuloFuerza(cont);
+      };
+    });
+
+    // Abrir edición (dentro de los 5 min)
+    cont.querySelectorAll('.btn-editar-registro').forEach(btn => {
+      btn.onclick = () => {
+        editandoRegistroId = btn.dataset.registroId;
+        feedback('');
+        renderModuloFuerza(cont);
+      };
+    });
+
+    // Cancelar edición
+    cont.querySelectorAll('.btn-cancelar-edicion').forEach(btn => {
+      btn.onclick = () => {
+        editandoRegistroId = null;
+        renderModuloFuerza(cont);
+      };
+    });
+
+    // Guardar edición
+    cont.querySelectorAll('.form-editar-fuerza').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const regId = form.dataset.registroId;
+        const regActual = historialFuerza.find(r => r.id === regId);
+
+        if (!regActual || msRestantesEdicion(regActual.creado_en) <= 0) {
+          editandoRegistroId = null;
+          feedback('Se venció la ventana de 5 minutos para editar este registro.', true);
+          renderModuloFuerza(cont);
+          return;
+        }
+
+        const btn = form.querySelector('button[type="submit"]');
+        const peso = Number(form.elements.peso_kg.value);
+        const reps = parseInt(form.elements.reps.value, 10);
+        const rm = calcular1RM(peso, reps);
+
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('registro_fuerza')
+          .update({
+            peso_kg: peso,
+            reps,
+            rm_estimado: rm
+          })
+          .eq('id', regId);
+        btn.disabled = false;
+
+        if (error) {
+          return feedback(`Error al actualizar: ${error.message}`, true);
+        }
+
+        editandoRegistroId = null;
+        feedback('Registro actualizado correctamente.');
         await cargarDatos();
         renderModuloFuerza(cont);
       };
@@ -379,6 +462,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           return feedback(`Error al finalizar sesión: ${error.message}`, true);
         }
 
+        editandoRegistroId = null;
         await cargarDatos();
         diaActivo = diaHoyToca;
         feedback(`¡Sesión completada! Próxima sesión: ${diaHoyToca}.`);
