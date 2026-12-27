@@ -37,6 +37,15 @@ function hoyISO() {
   return `${y}-${m}-${day}`;
 }
 
+function haceDias(fechaStr, dias) {
+  if (!fechaStr) return false;
+  const f = /^\d{4}-\d{2}-\d{2}$/.test(String(fechaStr))
+    ? new Date(`${fechaStr}T12:00:00`)
+    : new Date(fechaStr);
+  const limite = Date.now() - dias * 24 * 60 * 60 * 1000;
+  return f.getTime() >= limite;
+}
+
 function msRestantesEdicion(fechaIso) {
   if (!fechaIso) return 0;
   const diff = Date.now() - new Date(fechaIso).getTime();
@@ -69,7 +78,6 @@ function formatearSegundos(seg) {
 
 function formatearFechaCorta(fechaIso) {
   if (!fechaIso) return '';
-  // Si viene como YYYY-MM-DD evitar desfasaje de zona horaria
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(fechaIso))) {
     const [y, m, d] = String(fechaIso).split('-');
     return `${d}/${m}/${y}`;
@@ -128,6 +136,11 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let diaActivoHibrido = null;
   let editandoHibridoId = null;
 
+  // Estado Actividad Extra y Nutrición
+  let historialActividad = [];
+  let planNutricion = null;
+  let historialComidas = [];
+
   // Estado Gamificación
   let sesionesHistorial = [];
   let catalogoTrofeos = [];
@@ -185,6 +198,10 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     const el = document.getElementById('alumno-feedback');
     el.innerHTML = texto ? `<div class="${esError ? 'err' : 'msg'}">${esc(texto)}</div>` : '';
   };
+
+  function tieneConsentimientoFirmado() {
+    return !!consentimientoSalud?.acepto_terminos;
+  }
 
   function calcularEstadisticasAlumno() {
     const totalSesiones = sesionesHistorial.length;
@@ -267,7 +284,15 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     }
     config = cfg || {};
 
-    // 2. Rutinas activas (Fuerza + Híbrido)
+    // 2. Consentimiento de Salud
+    const { data: cons } = await supabase
+      .from('consentimientos_salud')
+      .select('*')
+      .eq('alumno_id', perfilAlumno.id)
+      .maybeSingle();
+    consentimientoSalud = cons || null;
+
+    // 3. Rutinas activas (Fuerza + Híbrido)
     const { data: rutinas, error: errRut } = await supabase
       .from('rutinas_asignadas')
       .select('*, catalogo:ejercicio_id(video_url, url_media, es_ancla, grupo_muscular)')
@@ -288,7 +313,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       rutinasHibrido = todas.filter(r => r.modulo === 'hibrido');
     }
 
-    // 3. Historial de Fuerza
+    // 4. Historial de Fuerza
     const { data: regsF, error: errRegsF } = await supabase
       .from('registro_fuerza')
       .select('*')
@@ -298,7 +323,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
     historialFuerza = errRegsF ? [] : (regsF || []);
 
-    // 4. Historial de Híbrido
+    // 5. Historial de Híbrido
     const { data: regsH, error: errRegsH } = await supabase
       .from('registro_hibrido')
       .select('*')
@@ -308,7 +333,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
     historialHibrido = errRegsH ? [] : (regsH || []);
 
-    // 5. Historial de sesiones
+    // 6. Historial de sesiones
     const { data: sesiones } = await supabase
       .from('registro_sesiones')
       .select('*')
@@ -320,7 +345,42 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     ultimaSesionFuerza = sesionesHistorial.find(s => s.modulo === 'fuerza') || null;
     ultimaSesionHibrido = sesionesHistorial.find(s => s.modulo === 'hibrido') || null;
 
-    // 6. Gamificación
+    // 7. Actividad Extra
+    if (config.switch_actividad_extra) {
+      const { data: acts } = await supabase
+        .from('checkin_actividad')
+        .select('*')
+        .eq('alumno_id', perfilAlumno.id)
+        .order('fecha', { ascending: false })
+        .order('creado_en', { ascending: false })
+        .limit(60);
+      historialActividad = acts || [];
+    }
+
+    // 8. Nutrición
+    if (config.switch_nutricion) {
+      const [{ data: plan }, { data: comidas }] = await Promise.all([
+        supabase
+          .from('planes_nutricion')
+          .select('*')
+          .eq('alumno_id', perfilAlumno.id)
+          .eq('activo', true)
+          .order('fecha_asignacion', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('checkin_comidas')
+          .select('*')
+          .eq('alumno_id', perfilAlumno.id)
+          .order('fecha', { ascending: false })
+          .order('creado_en', { ascending: false })
+          .limit(60)
+      ]);
+      planNutricion = plan || null;
+      historialComidas = comidas || [];
+    }
+
+    // 9. Gamificación
     if (config.switch_gamificacion) {
       const [{ data: catT }, { data: misT }] = await Promise.all([
         supabase.from('catalogo_trofeos').select('*').order('creado_en', { ascending: true }),
@@ -331,23 +391,15 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       await evaluarYDesbloquearTrofeos();
     }
 
-    // 7. Consentimiento de Salud y Mediciones
+    // 10. Historial de Mediciones
     if (config.switch_mediciones) {
-      const [{ data: cons }, { data: meds }] = await Promise.all([
-        supabase
-          .from('consentimientos_salud')
-          .select('*')
-          .eq('alumno_id', perfilAlumno.id)
-          .maybeSingle(),
-        supabase
-          .from('mediciones')
-          .select('*')
-          .eq('alumno_id', perfilAlumno.id)
-          .order('fecha', { ascending: false })
-          .order('creado_en', { ascending: false })
-          .limit(50)
-      ]);
-      consentimientoSalud = cons || null;
+      const { data: meds } = await supabase
+        .from('mediciones')
+        .select('*')
+        .eq('alumno_id', perfilAlumno.id)
+        .order('fecha', { ascending: false })
+        .order('creado_en', { ascending: false })
+        .limit(50);
       historialMediciones = meds || [];
     }
 
@@ -367,6 +419,13 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   }
 
   function renderNav() {
+    const navEl = document.getElementById('alumno-nav');
+
+    if (!tieneConsentimientoFirmado()) {
+      navEl.innerHTML = '';
+      return;
+    }
+
     const cantTrofeos = trofeosDesbloqueados.length;
     const tabs = [
       config.switch_fuerza && { key: 'fuerza', label: 'Fuerza' },
@@ -381,7 +440,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       tabActiva = tabs[0].key;
     }
 
-    const navEl = document.getElementById('alumno-nav');
     navEl.innerHTML = tabs.map(t => `
       <button type="button" data-tab-alumno="${esc(t.key)}" class="${tabActiva === t.key ? '' : 'secondary'}">
         ${esc(t.label)}
@@ -404,25 +462,17 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   function renderContenido() {
     const cont = document.getElementById('alumno-contenido');
 
-    if (tabActiva === 'fuerza') {
-      renderModuloFuerza(cont);
+    if (!tieneConsentimientoFirmado()) {
+      renderGateConsentimiento(cont);
       return;
     }
 
-    if (tabActiva === 'hibrido') {
-      renderModuloHibrido(cont);
-      return;
-    }
-
-    if (tabActiva === 'mediciones') {
-      renderModuloMediciones(cont);
-      return;
-    }
-
-    if (tabActiva === 'gamificacion') {
-      renderModuloGamificacion(cont);
-      return;
-    }
+    if (tabActiva === 'fuerza') return renderModuloFuerza(cont);
+    if (tabActiva === 'hibrido') return renderModuloHibrido(cont);
+    if (tabActiva === 'actividad_extra') return renderModuloActividadExtra(cont);
+    if (tabActiva === 'nutricion') return renderModuloNutricion(cont);
+    if (tabActiva === 'mediciones') return renderModuloMediciones(cont);
+    if (tabActiva === 'gamificacion') return renderModuloGamificacion(cont);
 
     cont.innerHTML = `
       <div class="card">
@@ -432,12 +482,311 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     `;
   }
 
-  // ==================== MÓDULO MEDICIONES Y SALUD ====================
-  function renderModuloMediciones(cont) {
-    const firmado = !!consentimientoSalud?.acepto_terminos;
+  // ==================== MÓDULO ACTIVIDAD EXTRA ====================
+  function renderModuloActividadExtra(cont) {
+    const minsSemana = historialActividad
+      .filter(a => haceDias(a.fecha, 7))
+      .reduce((acc, a) => acc + (Number(a.duracion_minutos) || 0), 0);
 
     cont.innerHTML = `
-      <!-- 1. CONSENTIMIENTO DE SALUD -->
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h3 style="margin:0;">Registrar Actividad Extra</h3>
+          <span class="badge">Últimos 7 días: ${minsSemana} min</span>
+        </div>
+
+        <form id="form-actividad-extra">
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="act-fecha" type="date" value="${hoyISO()}" required style="width:155px;" />
+            <input id="act-tipo" type="text" list="lista-tipos-act" maxlength="80" placeholder="Actividad (ej: Caminata, Bici...)" required style="flex:1; min-width:180px;" />
+            <datalist id="lista-tipos-act">
+              <option value="Caminata"></option>
+              <option value="Bicicleta"></option>
+              <option value="Running"></option>
+              <option value="Fútbol"></option>
+              <option value="Natación"></option>
+              <option value="Clase Funcional"></option>
+              <option value="Movilidad / Elongación"></option>
+            </datalist>
+            <input id="act-duracion" type="number" step="1" min="1" max="600" placeholder="Minutos" required style="width:105px;" />
+            <select id="act-intensidad" required style="width:130px;">
+              <option value="Baja">Intensidad Baja</option>
+              <option value="Media" selected>Intensidad Media</option>
+              <option value="Alta">Intensidad Alta</option>
+            </select>
+            <input id="act-kcal" type="number" step="1" min="0" max="5000" placeholder="Kcal (opc.)" style="width:110px;" />
+          </div>
+          <button type="submit" id="btn-guardar-act">+ Guardar actividad</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Historial de Actividades</h3>
+        ${historialActividad.length === 0 ? `
+          <p style="opacity:0.75; margin:0;">Todavía no registraste actividades extras.</p>
+        ` : `
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${historialActividad.map(a => `
+              <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:10px; border-radius:6px; background:rgba(255,255,255,0.04);">
+                <div>
+                  <strong>${esc(a.tipo_actividad)}</strong>
+                  <small style="margin-left:8px; opacity:0.75;">${esc(formatearFechaCorta(a.fecha))}</small>
+                </div>
+                <div class="row" style="gap:6px; flex-wrap:wrap;">
+                  <span class="badge">${esc(a.duracion_minutos)} min</span>
+                  ${a.intensidad ? `<span class="badge">${esc(a.intensidad)}</span>` : ''}
+                  ${a.calorias_estimadas != null ? `<span class="badge">${esc(a.calorias_estimadas)} kcal</span>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+    `;
+
+    document.getElementById('form-actividad-extra').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-guardar-act');
+      const kcalVal = document.getElementById('act-kcal').value.trim();
+
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('checkin_actividad')
+        .insert({
+          alumno_id: perfilAlumno.id,
+          fecha: document.getElementById('act-fecha').value,
+          tipo_actividad: document.getElementById('act-tipo').value.trim(),
+          duracion_minutos: parseInt(document.getElementById('act-duracion').value, 10),
+          intensidad: document.getElementById('act-intensidad').value,
+          calorias_estimadas: kcalVal !== '' ? parseInt(kcalVal, 10) : null
+        });
+      btn.disabled = false;
+
+      if (error) return feedback(`Error al guardar actividad: ${error.message}`, true);
+
+      await cargarDatos();
+      feedback('Actividad extra registrada.');
+      renderModuloActividadExtra(cont);
+    };
+  }
+
+  // ==================== MÓDULO NUTRICIÓN ====================
+  function renderModuloNutricion(cont) {
+    const comidasSemana = historialComidas.filter(c => haceDias(c.fecha, 7));
+
+    const pautasHtml = (() => {
+      if (!planNutricion?.pautas) return '';
+      if (Array.isArray(planNutricion.pautas)) {
+        return `<ul style="margin:8px 0 0 18px; padding:0; font-size:0.9rem; opacity:0.85;">${planNutricion.pautas.map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
+      }
+      if (typeof planNutricion.pautas === 'object') {
+        return `<div style="margin-top:8px; font-size:0.9rem; opacity:0.85;">${Object.entries(planNutricion.pautas).map(([k, v]) => `<div><strong>${esc(k)}:</strong> ${esc(v)}</div>`).join('')}</div>`;
+      }
+      return `<p style="margin:8px 0 0 0; font-size:0.9rem; opacity:0.85;">${esc(planNutricion.pautas)}</p>`;
+    })();
+
+    cont.innerHTML = `
+      <!-- 1. PLAN NUTRICIONAL ACTIVO -->
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h3 style="margin:0;">Mi Plan Nutricional</h3>
+          ${comidasSemana.length > 0 ? `<button type="button" id="btn-compartir-nutri" class="secondary">📤 Compartir semana</button>` : ''}
+        </div>
+
+        ${planNutricion ? `
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:10px;">
+            ${planNutricion.meta_calorica ? `<span class="badge">Meta: ${esc(planNutricion.meta_calorica)} kcal</span>` : ''}
+            ${planNutricion.proteinas_g ? `<span class="badge">Prot: ${esc(planNutricion.proteinas_g)} g</span>` : ''}
+            ${planNutricion.carbohidratos_g ? `<span class="badge">Carbs: ${esc(planNutricion.carbohidratos_g)} g</span>` : ''}
+            ${planNutricion.grasas_g ? `<span class="badge">Grasas: ${esc(planNutricion.grasas_g)} g</span>` : ''}
+          </div>
+          ${pautasHtml}
+        ` : `
+          <p style="opacity:0.75; margin:8px 0 0 0; font-size:0.92rem;">
+            Todavía no tenés un plan cargado por tu nutricionista, pero ya podés registrar tus comidas diarias abajo.
+          </p>
+        `}
+      </div>
+
+      <!-- 2. CHECK-IN DIARIO DE COMIDAS -->
+      <div class="card">
+        <h3 style="margin-top:0;">Check-in Diario de Comidas</h3>
+        <form id="form-checkin-comidas">
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="nut-fecha" type="date" value="${hoyISO()}" required style="width:155px;" />
+            <input id="nut-cumplidas" type="number" step="1" min="0" max="10" placeholder="Comidas cumplidas" required style="width:165px;" />
+            <input id="nut-total" type="number" step="1" min="1" max="10" value="4" placeholder="Total objetivo" required style="width:135px;" />
+            <input id="nut-kcal" type="number" step="1" min="0" max="10000" placeholder="Kcal reales (opc.)" style="width:150px;" />
+          </div>
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <input id="nut-obs" type="text" maxlength="300" placeholder="Notas del día (qué comiste, hambre, hidratación...)" style="flex:1; min-width:200px;" />
+            <button type="submit" id="btn-guardar-comidas">+ Guardar check-in</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 3. HISTORIAL DE COMIDAS -->
+      <div class="card">
+        <h3 style="margin-top:0;">Historial de Check-ins</h3>
+        ${historialComidas.length === 0 ? `
+          <p style="opacity:0.75; margin:0;">Todavía no registraste check-ins de comidas.</p>
+        ` : `
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${historialComidas.map(c => {
+              const desvioTxt = c.desvio_calorico != null
+                ? `${c.desvio_calorico > 0 ? '+' : ''}${c.desvio_calorico} kcal`
+                : '';
+              return `
+                <div style="padding:10px; border-radius:6px; background:rgba(255,255,255,0.04);">
+                  <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <strong>${esc(formatearFechaCorta(c.fecha))}</strong>
+                    <div class="row" style="gap:6px; flex-wrap:wrap;">
+                      <span class="badge">${esc(c.comidas_cumplidas)}/${esc(c.total_comidas_plan || '-')} comidas</span>
+                      ${c.calorias_reales != null ? `<span class="badge">${esc(c.calorias_reales)} kcal</span>` : ''}
+                      ${desvioTxt ? `<span class="badge">Desvío: ${esc(desvioTxt)}</span>` : ''}
+                    </div>
+                  </div>
+                  ${c.observaciones ? `<small style="display:block; margin-top:4px; opacity:0.8;">${esc(c.observaciones)}</small>` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+
+    // Compartir resumen semanal (para enviar a nutricionista)
+    const btnCompartir = document.getElementById('btn-compartir-nutri');
+    if (btnCompartir) {
+      btnCompartir.onclick = async () => {
+        const lineas = comidasSemana.map(c => {
+          const kcal = c.calorias_reales != null ? ` · ${c.calorias_reales} kcal` : '';
+          const obs = c.observaciones ? ` (${c.observaciones})` : '';
+          return `- ${formatearFechaCorta(c.fecha)}: ${c.comidas_cumplidas}/${c.total_comidas_plan || '-'} comidas${kcal}${obs}`;
+        });
+        const texto = `Resumen semanal de alimentación — ${perfilAlumno.nombre}\n${lineas.join('\n')}`;
+
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: 'Resumen Nutricional', text: texto });
+            return;
+          } catch (_) {
+            // Si canceló, no hacemos nada
+          }
+        }
+        try {
+          await navigator.clipboard.writeText(texto);
+          feedback('Resumen semanal copiado al portapapeles. Pegalo en WhatsApp para enviárselo a tu nutricionista.');
+        } catch (_) {
+          feedback('No se pudo copiar automáticamente. Probá desde el celular con el botón compartir.', true);
+        }
+      };
+    }
+
+    // Guardar check-in de comidas
+    document.getElementById('form-checkin-comidas').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-guardar-comidas');
+      const kcalVal = document.getElementById('nut-kcal').value.trim();
+      const kcalReales = kcalVal !== '' ? parseInt(kcalVal, 10) : null;
+      const desvio = (kcalReales != null && planNutricion?.meta_calorica)
+        ? kcalReales - Number(planNutricion.meta_calorica)
+        : null;
+
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('checkin_comidas')
+        .insert({
+          alumno_id: perfilAlumno.id,
+          plan_nutricion_id: planNutricion?.id || null,
+          fecha: document.getElementById('nut-fecha').value,
+          comidas_cumplidas: parseInt(document.getElementById('nut-cumplidas').value, 10),
+          total_comidas_plan: parseInt(document.getElementById('nut-total').value, 10),
+          calorias_reales: kcalReales,
+          desvio_calorico: desvio,
+          observaciones: document.getElementById('nut-obs').value.trim() || null
+        });
+      btn.disabled = false;
+
+      if (error) return feedback(`Error al guardar check-in: ${error.message}`, true);
+
+      await cargarDatos();
+      feedback('Check-in de comidas guardado.');
+      renderModuloNutricion(cont);
+    };
+  }
+
+  // ==================== GATE OBLIGATORIO DE CONSENTIMIENTO ====================
+  function renderGateConsentimiento(cont) {
+    cont.innerHTML = `
+      <div class="card" style="max-width:640px; margin:20px auto;">
+        <span class="badge" style="margin-bottom:8px; display:inline-block;">Paso único antes de empezar</span>
+        <h3 style="margin:4px 0 8px 0;">Declaración y Consentimiento de Salud</h3>
+        <p style="opacity:0.85; font-size:0.93rem; margin-top:0;">
+          Antes de acceder a tu plan de entrenamiento, completá esta declaración breve. Solo te lo pedimos esta primera vez (después podés actualizarlo cuando quieras desde la pestaña <strong>Mediciones</strong>).
+        </p>
+
+        <form id="form-gate-salud">
+          <div class="row" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="gate-lesiones" type="text" maxlength="250" value="${esc(consentimientoSalud?.lesiones_patologias || '')}" placeholder="Lesiones, cirugías o patologías (opcional)" style="width:100%;" />
+          </div>
+          <div class="row" style="gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+            <input id="gate-medicacion" type="text" maxlength="250" value="${esc(consentimientoSalud?.medicacion || '')}" placeholder="Medicación habitual (opcional)" style="width:100%;" />
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px; font-size:0.93rem;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input id="gate-apto" type="checkbox" ${consentimientoSalud?.apto_medico_vigente ? 'checked' : ''} />
+              Cuento con apto médico vigente
+            </label>
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input id="gate-acepto" type="checkbox" required />
+              Declaro que los datos son verídicos y acepto el consentimiento informado para entrenar
+            </label>
+          </div>
+
+          <button type="submit" id="btn-gate-salud" style="width:100%;">✓ Firmar y entrar a mi plan</button>
+        </form>
+      </div>
+    `;
+
+    document.getElementById('form-gate-salud').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-gate-salud');
+      if (!document.getElementById('gate-acepto').checked) {
+        return feedback('Tenés que aceptar el consentimiento informado para continuar.', true);
+      }
+
+      const payload = {
+        alumno_id: perfilAlumno.id,
+        acepto_terminos: true,
+        apto_medico_vigente: document.getElementById('gate-apto').checked,
+        lesiones_patologias: document.getElementById('gate-lesiones').value.trim() || null,
+        medicacion: document.getElementById('gate-medicacion').value.trim() || null,
+        firmado_en: new Date().toISOString(),
+        actualizado_en: new Date().toISOString()
+      };
+
+      btn.disabled = true;
+      const { error } = await supabase
+        .from('consentimientos_salud')
+        .upsert(payload, { onConflict: 'alumno_id' });
+      btn.disabled = false;
+
+      if (error) return feedback(`Error al guardar consentimiento: ${error.message}`, true);
+
+      await cargarDatos();
+      renderNav();
+      feedback('¡Listo! Consentimiento registrado. Ya podés entrenar.');
+      renderContenido();
+    };
+  }
+
+  // ==================== MÓDULO MEDICIONES Y SALUD ====================
+  function renderModuloMediciones(cont) {
+    const firmado = tieneConsentimientoFirmado();
+
+    cont.innerHTML = `
       <div class="card">
         <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
           <h3 style="margin:0;">Declaración y Consentimiento de Salud</h3>
@@ -461,11 +810,10 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
             </label>
           </div>
 
-          <button type="submit" id="btn-guardar-salud">${firmado ? 'Actualizar declaración' : '✓ Firmar consentimiento'}</button>
+          <button type="submit" id="btn-guardar-salud">Actualizar declaración</button>
         </form>
       </div>
 
-      <!-- 2. NUEVA MEDICIÓN -->
       <div class="card">
         <h3 style="margin-top:0;">Registrar Medición</h3>
         <form id="form-nueva-medicion">
@@ -485,7 +833,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         </form>
       </div>
 
-      <!-- 3. HISTORIAL DE MEDICIONES -->
       <div class="card">
         <h3 style="margin-top:0;">Historial de Mediciones</h3>
         ${historialMediciones.length === 0 ? `
@@ -528,14 +875,12 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       </div>
     `;
 
-    // Guardar consentimiento
     const formSalud = document.getElementById('form-consentimiento-salud');
     if (formSalud) {
       formSalud.onsubmit = async (e) => {
         e.preventDefault();
         const btn = document.getElementById('btn-guardar-salud');
-        const acepto = document.getElementById('sal-acepto').checked;
-        if (!acepto) {
+        if (!document.getElementById('sal-acepto').checked) {
           return feedback('Tenés que aceptar el consentimiento informado para guardarlo.', true);
         }
 
@@ -554,15 +899,14 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           .upsert(payload, { onConflict: 'alumno_id' });
         btn.disabled = false;
 
-        if (error) return feedback(`Error al guardar consentimiento: ${error.message}`, true);
+        if (error) return feedback(`Error al actualizar consentimiento: ${error.message}`, true);
 
         await cargarDatos();
-        feedback('Consentimiento de salud guardado correctamente.');
+        feedback('Declaración de salud actualizada correctamente.');
         renderModuloMediciones(cont);
       };
     }
 
-    // Guardar nueva medición
     const formMed = document.getElementById('form-nueva-medicion');
     if (formMed) {
       formMed.onsubmit = async (e) => {
