@@ -10,7 +10,6 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
 
 const VENTANA_EDICION_MS = 5 * 60 * 1000; // 5 minutos
 
-// Fórmula de Epley (solo para series de hasta 10 reps)
 function calcular1RM(peso, reps) {
   const p = Number(peso);
   const r = Number(reps);
@@ -36,7 +35,6 @@ function msRestantesEdicion(fechaIso) {
   return Math.max(0, VENTANA_EDICION_MS - diff);
 }
 
-// Acepta "mm:ss" (ej: "4:30") o segundos directos (ej: "90")
 function parsearTiempoASegundos(valor) {
   const txt = String(valor ?? '').trim();
   if (!txt) return null;
@@ -59,6 +57,15 @@ function formatearSegundos(seg) {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatearFechaCorta(fechaIso) {
+  if (!fechaIso) return '';
+  return new Date(fechaIso).toLocaleDateString('es-AR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
 }
 
 function resumenMarcaHibrido(reg) {
@@ -108,7 +115,12 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let diaActivoHibrido = null;
   let editandoHibridoId = null;
 
-  // Cronómetros activos por rutinaId: { acumuladoMs, inicioMs, intervalId }
+  // Estado Gamificación
+  let sesionesHistorial = [];
+  let catalogoTrofeos = [];
+  let trofeosDesbloqueados = [];
+
+  // Cronómetros activos por rutinaId
   const cronometros = new Map();
 
   let tabActiva = 'fuerza';
@@ -157,6 +169,73 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     el.innerHTML = texto ? `<div class="${esError ? 'err' : 'msg'}">${esc(texto)}</div>` : '';
   };
 
+  function calcularEstadisticasAlumno() {
+    const totalSesiones = sesionesHistorial.length;
+
+    const diasSet = new Set();
+    sesionesHistorial.forEach(s => {
+      if (s.creado_en) diasSet.add(new Date(s.creado_en).toISOString().slice(0, 10));
+    });
+    historialFuerza.forEach(r => {
+      if (r.creado_en) diasSet.add(new Date(r.creado_en).toISOString().slice(0, 10));
+    });
+    historialHibrido.forEach(r => {
+      if (r.creado_en) diasSet.add(new Date(r.creado_en).toISOString().slice(0, 10));
+    });
+
+    const max1RM = historialFuerza.reduce((max, r) => {
+      const val = Number(r.rm_estimado) || 0;
+      return val > max ? val : max;
+    }, 0);
+
+    return {
+      totalSesiones,
+      diasDistintos: diasSet.size,
+      max1RM,
+      marcasHibrido: historialHibrido.length
+    };
+  }
+
+  async function evaluarYDesbloquearTrofeos() {
+    if (!config.switch_gamificacion || catalogoTrofeos.length === 0) return [];
+
+    const stats = calcularEstadisticasAlumno();
+    const yaDesbloqueados = new Set(trofeosDesbloqueados.map(t => t.trofeo_id));
+
+    const cumpleCodigo = {
+      primera_sesion: stats.totalSesiones >= 1,
+      cinco_sesiones: stats.totalSesiones >= 5,
+      diez_sesiones: stats.totalSesiones >= 10,
+      tres_dias: stats.diasDistintos >= 3,
+      primer_pr_ancla: stats.max1RM > 0,
+      club_60: stats.max1RM >= 60,
+      club_100: stats.max1RM >= 100,
+      primer_hibrido: stats.marcasHibrido >= 1
+    };
+
+    const nuevos = catalogoTrofeos.filter(
+      t => !yaDesbloqueados.has(t.id) && cumpleCodigo[t.codigo]
+    );
+
+    if (nuevos.length === 0) return [];
+
+    const rows = nuevos.map(t => ({
+      alumno_id: perfilAlumno.id,
+      trofeo_id: t.id
+    }));
+
+    const { data, error } = await supabase
+      .from('trofeos_alumnos')
+      .upsert(rows, { onConflict: 'alumno_id,trofeo_id', ignoreDuplicates: true })
+      .select();
+
+    if (!error && data && data.length > 0) {
+      trofeosDesbloqueados = [...trofeosDesbloqueados, ...data];
+      return nuevos;
+    }
+    return [];
+  }
+
   async function cargarDatos() {
     // 1. Configuración y módulos
     const { data: cfg, error: errCfg } = await supabase
@@ -200,12 +279,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       .order('creado_en', { ascending: false })
       .limit(200);
 
-    if (errRegsF) {
-      feedback(`Error al cargar historial de fuerza: ${errRegsF.message}`, true);
-      historialFuerza = [];
-    } else {
-      historialFuerza = regsF || [];
-    }
+    historialFuerza = errRegsF ? [] : (regsF || []);
 
     // 4. Historial de Híbrido
     const { data: regsH, error: errRegsH } = await supabase
@@ -215,25 +289,30 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       .order('creado_en', { ascending: false })
       .limit(200);
 
-    if (errRegsH) {
-      feedback(`Error al cargar historial híbrido: ${errRegsH.message}`, true);
-      historialHibrido = [];
-    } else {
-      historialHibrido = regsH || [];
-    }
+    historialHibrido = errRegsH ? [] : (regsH || []);
 
-    // 5. Últimas sesiones (Fuerza e Híbrido)
+    // 5. Historial de sesiones
     const { data: sesiones } = await supabase
       .from('registro_sesiones')
       .select('*')
       .eq('alumno_id', perfilAlumno.id)
-      .in('modulo', ['fuerza', 'hibrido'])
       .order('creado_en', { ascending: false })
-      .limit(20);
+      .limit(200);
 
-    const listaSesiones = sesiones || [];
-    ultimaSesionFuerza = listaSesiones.find(s => s.modulo === 'fuerza') || null;
-    ultimaSesionHibrido = listaSesiones.find(s => s.modulo === 'hibrido') || null;
+    sesionesHistorial = sesiones || [];
+    ultimaSesionFuerza = sesionesHistorial.find(s => s.modulo === 'fuerza') || null;
+    ultimaSesionHibrido = sesionesHistorial.find(s => s.modulo === 'hibrido') || null;
+
+    // 6. Gamificación (si está habilitada)
+    if (config.switch_gamificacion) {
+      const [{ data: catT }, { data: misT }] = await Promise.all([
+        supabase.from('catalogo_trofeos').select('*').order('creado_en', { ascending: true }),
+        supabase.from('trofeos_alumnos').select('*').eq('alumno_id', perfilAlumno.id)
+      ]);
+      catalogoTrofeos = catT || [];
+      trofeosDesbloqueados = misT || [];
+      await evaluarYDesbloquearTrofeos();
+    }
 
     // Días Fuerza
     const diasF = obtenerDiasOrdenados(rutinasFuerza);
@@ -251,13 +330,14 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   }
 
   function renderNav() {
+    const cantTrofeos = trofeosDesbloqueados.length;
     const tabs = [
       config.switch_fuerza && { key: 'fuerza', label: 'Fuerza' },
       config.switch_hibrido && { key: 'hibrido', label: 'Híbrido' },
       config.switch_actividad_extra && { key: 'actividad_extra', label: 'Actividad Extra' },
       config.switch_nutricion && { key: 'nutricion', label: 'Nutrición' },
       config.switch_mediciones && { key: 'mediciones', label: 'Mediciones' },
-      config.switch_gamificacion && { key: 'gamificacion', label: 'Trofeos' }
+      config.switch_gamificacion && { key: 'gamificacion', label: `Trofeos (${cantTrofeos})` }
     ].filter(Boolean);
 
     if (tabs.length > 0 && !tabs.some(t => t.key === tabActiva)) {
@@ -297,11 +377,74 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       return;
     }
 
+    if (tabActiva === 'gamificacion') {
+      renderModuloGamificacion(cont);
+      return;
+    }
+
     cont.innerHTML = `
       <div class="card">
         <h3 style="margin-top:0;">Módulo en construcción</h3>
         <p style="opacity:0.75;">Esta sección va a estar disponible muy pronto.</p>
       </div>
+    `;
+  }
+
+  // ==================== MÓDULO GAMIFICACIÓN / TROFEOS ====================
+  function renderModuloGamificacion(cont) {
+    const stats = calcularEstadisticasAlumno();
+    const mapaDesbloqueados = new Map(trofeosDesbloqueados.map(t => [t.trofeo_id, t]));
+    const total = catalogoTrofeos.length;
+    const ganados = catalogoTrofeos.filter(t => mapaDesbloqueados.has(t.id)).length;
+    const porcentaje = total > 0 ? Math.round((ganados / total) * 100) : 0;
+
+    cont.innerHTML = `
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div>
+            <h3 style="margin:0 0 4px 0;">Vitrina de Trofeos</h3>
+            <small style="opacity:0.8;">Desbloqueados: <strong>${ganados} de ${total}</strong> (${porcentaje}%)</small>
+          </div>
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <span class="badge">Sesiones: ${stats.totalSesiones}</span>
+            <span class="badge">Días activos: ${stats.diasDistintos}</span>
+            ${stats.max1RM > 0 ? `<span class="badge">Mejor 1RM: ${stats.max1RM} kg</span>` : ''}
+          </div>
+        </div>
+
+        <div style="margin-top:12px; height:10px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden;">
+          <div style="width:${porcentaje}%; height:100%; background:#22c55e; transition:width 0.3s ease;"></div>
+        </div>
+      </div>
+
+      ${total === 0 ? `
+        <div class="card">
+          <p style="opacity:0.75; margin:0;">Todavía no hay trofeos cargados en el catálogo.</p>
+        </div>
+      ` : `
+        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px;">
+          ${catalogoTrofeos.map(t => {
+            const logro = mapaDesbloqueados.get(t.id);
+            const desbloqueado = !!logro;
+            const icono = t.url_trofeo || '🏆';
+
+            return `
+              <div class="card" style="margin:0; opacity:${desbloqueado ? '1' : '0.55'}; border:${desbloqueado ? '1px solid rgba(34,197,94,0.5)' : '1px solid rgba(255,255,255,0.08)'};">
+                <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:8px;">
+                  <span style="font-size:1.8rem;">${esc(icono)}</span>
+                  <span class="badge">${desbloqueado ? '✓ Desbloqueado' : '🔒 Bloqueado'}</span>
+                </div>
+                <h4 style="margin:0 0 4px 0;">${esc(t.nombre)}</h4>
+                <p style="margin:0 0 8px 0; font-size:0.88rem; opacity:0.85;">${esc(t.descripcion || '')}</p>
+                ${desbloqueado
+                  ? `<small style="opacity:0.7;">Obtenido el ${esc(formatearFechaCorta(logro.desbloqueado_en))}</small>`
+                  : `<small style="opacity:0.6;">Seguí entrenando para destrabarlo</small>`
+                }
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
     `;
   }
 
@@ -469,8 +612,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         if (error) return feedback(`Error al guardar: ${error.message}`, true);
 
-        feedback('Top Set guardado. Tenés 5 minutos si necesitás corregirlo.');
         await cargarDatos();
+        renderNav();
+        feedback('Top Set guardado. Tenés 5 minutos si necesitás corregirlo.');
         renderModuloFuerza(cont);
       };
     });
@@ -518,8 +662,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         if (error) return feedback(`Error al actualizar: ${error.message}`, true);
 
         editandoFuerzaId = null;
-        feedback('Registro actualizado correctamente.');
         await cargarDatos();
+        renderNav();
+        feedback('Registro actualizado correctamente.');
         renderModuloFuerza(cont);
       };
     });
@@ -549,6 +694,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         editandoFuerzaId = null;
         await cargarDatos();
+        renderNav();
         diaActivoFuerza = diaHoyTocaFuerza;
         feedback(`¡Sesión de Fuerza completada! Próxima: ${diaHoyTocaFuerza}.`);
         renderModuloFuerza(cont);
@@ -694,7 +840,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     });
 
-    // Cronómetro: Iniciar / Pausar
     cont.querySelectorAll('.btn-crono-toggle').forEach(btn => {
       btn.onclick = () => {
         const id = btn.dataset.cronoId;
@@ -708,7 +853,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         }
 
         if (c.inicioMs == null) {
-          // Arrancar
           c.inicioMs = Date.now();
           btn.textContent = '⏸ Pausar';
           btn.classList.remove('secondary');
@@ -720,7 +864,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           actualizar();
           c.intervalId = setInterval(actualizar, 250);
         } else {
-          // Pausar
           detenerCronometro(id);
           inputTiempo.value = formatearSegundos(Math.floor(c.acumuladoMs / 1000));
           btn.textContent = '⏱ Seguir';
@@ -729,7 +872,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     });
 
-    // Cronómetro: Reiniciar
     cont.querySelectorAll('.btn-crono-reset').forEach(btn => {
       btn.onclick = () => {
         const id = btn.dataset.cronoId;
@@ -746,13 +888,11 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     });
 
-    // Guardar marca híbrida
     cont.querySelectorAll('.form-hibrido').forEach(form => {
       form.onsubmit = async (e) => {
         e.preventDefault();
         const id = form.dataset.rutinaId;
 
-        // Si el cronómetro de este ejercicio estaba corriendo, frenarlo y fijar el tiempo
         const c = cronometros.get(id);
         if (c && c.inicioMs != null) {
           detenerCronometro(id);
@@ -791,8 +931,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         if (error) return feedback(`Error al guardar marca híbrida: ${error.message}`, true);
 
-        feedback('Marca guardada. Tenés 5 minutos si necesitás corregirla.');
         await cargarDatos();
+        renderNav();
+        feedback('Marca guardada. Tenés 5 minutos si necesitás corregirla.');
         renderModuloHibrido(cont);
       };
     });
@@ -854,8 +995,9 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         if (error) return feedback(`Error al actualizar: ${error.message}`, true);
 
         editandoHibridoId = null;
-        feedback('Marca actualizada correctamente.');
         await cargarDatos();
+        renderNav();
+        feedback('Marca actualizada correctamente.');
         renderModuloHibrido(cont);
       };
     });
@@ -885,6 +1027,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
 
         editandoHibridoId = null;
         await cargarDatos();
+        renderNav();
         diaActivoHibrido = diaHoyTocaHibrido;
         feedback(`¡Sesión Híbrida completada! Próxima: ${diaHoyTocaHibrido}.`);
         renderModuloHibrido(cont);
