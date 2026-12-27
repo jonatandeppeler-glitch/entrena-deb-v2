@@ -13,6 +13,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   let tabActiva = 'inicio'; // 'inicio' | 'alumnos' | 'profesionales'
   let busquedaAlumnos = '';
   let filtroSede = '';
+  let filtroSemaforo = ''; // '' | 'verde' | 'amarillo' | 'rojo'
   let pagAlumnos = 1;
   const POR_PAG_ALUMNOS = 10;
 
@@ -27,6 +28,20 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   let cachePerfiles = [];
   let cacheConfigs = {}; // { alumno_id: configRow }
   let cacheVinculos = [];
+  let cacheUltimaActividad = {}; // { alumno_id: timestampMs }
+
+  function calcularSemaforo(alumnoId) {
+    const ultimaMs = cacheUltimaActividad[alumnoId];
+    if (!ultimaMs) {
+      return { estado: 'rojo', emoji: '🔴', texto: 'Sin actividad', dias: null };
+    }
+    const dias = Math.max(0, Math.floor((Date.now() - ultimaMs) / (1000 * 60 * 60 * 24)));
+    const texto = dias === 0 ? 'Hoy' : (dias === 1 ? 'Hace 1d' : `Hace ${dias}d`);
+
+    if (dias <= 7) return { estado: 'verde', emoji: '🟢', texto, dias };
+    if (dias <= 14) return { estado: 'amarillo', emoji: '🟡', texto, dias };
+    return { estado: 'rojo', emoji: '🔴', texto, dias };
+  }
 
   container.innerHTML = `
     <div class="card row" style="justify-content:space-between; align-items:center;">
@@ -69,6 +84,11 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     <!-- ==================== VISTA 1: INICIO ==================== -->
     <div id="vista-inicio">
       <div class="card">
+        <h3 style="margin-top:0;">Semáforo de Retención (Alumnos Activos)</h3>
+        <div id="resumen-semaforo" class="row" style="gap:10px; flex-wrap:wrap;">Calculando retención...</div>
+      </div>
+
+      <div class="card">
         <h3>Crear Nuevo Usuario</h3>
         <form id="form-nuevo-usuario" class="row">
           <input id="nuevo-nombre" type="text" placeholder="Nombre completo" required />
@@ -110,10 +130,16 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     <div id="vista-alumnos" style="display:none;">
       <div class="card">
         <h3>Gestión de Alumnos y Módulos</h3>
-        <div class="row" style="margin-bottom:12px;">
+        <div class="row" style="margin-bottom:12px; gap:8px; flex-wrap:wrap;">
           <input id="buscar-alumno" type="text" placeholder="Buscar alumno por nombre o correo..." style="flex:1; min-width:220px;" />
           <select id="filtro-sede-alumno">
             <option value="">Todas las sedes</option>
+          </select>
+          <select id="filtro-semaforo-alumno">
+            <option value="">Todos los semáforos</option>
+            <option value="verde">🟢 Activos (0-7d)</option>
+            <option value="amarillo">🟡 Atención (8-14d)</option>
+            <option value="rojo">🔴 Riesgo (+14d / sin reg.)</option>
           </select>
         </div>
         <div id="lista-alumnos">Cargando alumnos...</div>
@@ -150,7 +176,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
 
   document.getElementById('btn-salir').onclick = onLogout;
 
-  // Mostrar / ocultar contraseña en alta de usuario
   document.getElementById('btn-toggle-pass').onclick = () => {
     const inputPass = document.getElementById('nuevo-pass');
     const btnPass = document.getElementById('btn-toggle-pass');
@@ -159,7 +184,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     btnPass.textContent = oculta ? 'Ocultar' : 'Mostrar';
   };
 
-  // Auto-seleccionar y bloquear rol al elegir profesional en vínculos
   document.getElementById('vinc-profe').onchange = (e) => {
     const profe = cachePerfiles.find(p => p.id === e.target.value);
     const selectRol = document.getElementById('vinc-rol');
@@ -181,7 +205,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     }, 6000);
   };
 
-  // Cambio de pestañas principales
   function cambiarTab(nuevaTab) {
     tabActiva = nuevaTab;
     document.getElementById('vista-inicio').style.display = tabActiva === 'inicio' ? 'block' : 'none';
@@ -197,7 +220,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
   document.getElementById('nav-alumnos').onclick = () => cambiarTab('alumnos');
   document.getElementById('nav-profes').onclick = () => cambiarTab('profesionales');
 
-  // Helpers de edición rápida de usuario
   function abrirEditorUsuario(perfil) {
     const cfg = cacheConfigs[perfil.id];
     const sedeActualId = cfg?.sede_id || '';
@@ -209,7 +231,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     selectRol.value = perfil.rol || 'alumno';
     selectRol.disabled = perfil.id === perfilAdmin.id;
 
-    // Incluir sede actual aunque esté inactiva para no perderla al guardar
     const sedesActivas = cacheSedes.filter(s => s.activo);
     const sedeActual = sedeActualId ? cacheSedes.find(s => s.id === sedeActualId) : null;
     const incluirInactiva = sedeActual && !sedeActual.activo;
@@ -234,7 +255,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     document.getElementById('edit-user-rol').disabled = false;
   };
 
-  // Reset form sedes
   const resetFormSede = () => {
     document.getElementById('form-sede').reset();
     document.getElementById('sede-edit-id').value = '';
@@ -242,6 +262,38 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     document.getElementById('btn-cancelar-sede').style.display = 'none';
   };
   document.getElementById('btn-cancelar-sede').onclick = resetFormSede;
+
+  // Render: Resumen de semáforos en Inicio
+  function renderResumenSemaforo() {
+    const activos = cachePerfiles.filter(p => p.rol === 'alumno' && p.activo);
+    let verde = 0;
+    let amarillo = 0;
+    let rojo = 0;
+
+    activos.forEach(a => {
+      const sem = calcularSemaforo(a.id);
+      if (sem.estado === 'verde') verde++;
+      else if (sem.estado === 'amarillo') amarillo++;
+      else rojo++;
+    });
+
+    const box = document.getElementById('resumen-semaforo');
+    box.innerHTML = `
+      <button type="button" class="secondary" data-ir-sem="verde">🟢 Activos (0-7d): <strong>${verde}</strong></button>
+      <button type="button" class="secondary" data-ir-sem="amarillo">🟡 Atención (8-14d): <strong>${amarillo}</strong></button>
+      <button type="button" class="secondary" data-ir-sem="rojo">🔴 Riesgo (+14d): <strong>${rojo}</strong></button>
+    `;
+
+    box.querySelectorAll('[data-ir-sem]').forEach(btn => {
+      btn.onclick = () => {
+        filtroSemaforo = btn.dataset.irSem;
+        document.getElementById('filtro-semaforo-alumno').value = filtroSemaforo;
+        pagAlumnos = 1;
+        cambiarTab('alumnos');
+        renderAlumnos();
+      };
+    });
+  }
 
   // Render: Últimos 5 usuarios
   function renderUltimos() {
@@ -265,7 +317,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
       : '<p style="opacity:0.7;">Todavía no hay usuarios registrados.</p>';
   }
 
-  // Render: Alumnos (con búsqueda, filtro de sede, paginación y switches integrados)
+  // Render: Alumnos (con búsqueda, filtro de sede, semáforo, paginación y switches integrados)
   function renderAlumnos() {
     const q = busquedaAlumnos.toLowerCase();
     const filtrados = cachePerfiles.filter(p => {
@@ -273,7 +325,9 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
       const coincideTexto = !q || (p.nombre || '').toLowerCase().includes(q) || (p.email || '').toLowerCase().includes(q);
       const sedeId = cacheConfigs[p.id]?.sede_id || '';
       const coincideSede = !filtroSede || sedeId === filtroSede;
-      return coincideTexto && coincideSede;
+      const sem = calcularSemaforo(p.id);
+      const coincideSem = !filtroSemaforo || sem.estado === filtroSemaforo;
+      return coincideTexto && coincideSede && coincideSem;
     });
 
     const totalPags = Math.max(1, Math.ceil(filtrados.length / POR_PAG_ALUMNOS));
@@ -296,7 +350,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
           <table>
             <thead>
               <tr>
-                <th>Alumno</th><th>Sede</th><th>Estado</th>
+                <th>Alumno</th><th>Sede</th><th>Retención</th><th>Estado</th>
                 <th>Fuerza</th><th>Híbrido</th><th>Medic.</th><th>Nutri.</th><th>Act. Extra</th><th>Gamif.</th><th>Salud</th>
                 <th>Acciones</th>
               </tr>
@@ -304,6 +358,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
             <tbody>
               ${pagina.map(p => {
                 const c = cacheConfigs[p.id] || {};
+                const sem = calcularSemaforo(p.id);
                 return `
                   <tr style="${p.activo ? '' : 'opacity:0.55;'}">
                     <td>
@@ -311,6 +366,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
                       <small style="opacity:0.75;">${esc(p.email)}</small>
                     </td>
                     <td>${esc(c.sede?.nombre || '-')}</td>
+                    <td><span class="badge">${sem.emoji} ${esc(sem.texto)}</span></td>
                     <td><span class="badge">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
                     ${switchesEditable.map(sw => `
                       <td style="text-align:center;">
@@ -344,7 +400,6 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     document.getElementById('al-prev').onclick = () => { pagAlumnos--; renderAlumnos(); };
     document.getElementById('al-next').onclick = () => { pagAlumnos++; renderAlumnos(); };
 
-    // Listeners: Switches
     document.querySelectorAll('#lista-alumnos [data-switch]').forEach(chk => {
       chk.onchange = async () => {
         const alumno_id = chk.dataset.alumno;
@@ -370,7 +425,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     engancharBotonesUsuario('#lista-alumnos');
   }
 
-  // Render: Profesionales (búsqueda + paginación de a 10)
+  // Render: Profesionales
   function renderProfesionales() {
     const q = busquedaProfes.toLowerCase();
     const filtrados = cachePerfiles.filter(p => {
@@ -457,6 +512,11 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
     pagAlumnos = 1;
     renderAlumnos();
   };
+  document.getElementById('filtro-semaforo-alumno').onchange = (e) => {
+    filtroSemaforo = e.target.value;
+    pagAlumnos = 1;
+    renderAlumnos();
+  };
   document.getElementById('buscar-profe').oninput = (e) => {
     busquedaProfes = e.target.value.trim();
     pagProfes = 1;
@@ -465,20 +525,38 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
 
   // Carga general desde Supabase en paralelo
   async function cargarTodo() {
-    const [resSedes, resPerfiles, resConfigs, resVinculos] = await Promise.all([
+    const [resSedes, resPerfiles, resConfigs, resVinculos, resSes, resFue, resHib] = await Promise.all([
       supabase.from('sedes').select('*').order('nombre'),
       supabase.from('perfiles').select('*').order('creado_en', { ascending: false }),
       supabase.from('alumnos_config').select('*, sede:sede_id(nombre)'),
       supabase
         .from('profesionales_alumnos')
         .select('id, rol_profesional, activo, profesional:profesional_id(nombre), alumno:alumno_id(nombre)')
-        .order('asignado_en', { ascending: false })
+        .order('asignado_en', { ascending: false }),
+      supabase.from('registro_sesiones').select('alumno_id, creado_en').order('creado_en', { ascending: false }).limit(1000),
+      supabase.from('registro_fuerza').select('alumno_id, creado_en').order('creado_en', { ascending: false }).limit(1000),
+      supabase.from('registro_hibrido').select('alumno_id, creado_en').order('creado_en', { ascending: false }).limit(1000)
     ]);
 
     const primerError = resSedes.error || resPerfiles.error || resConfigs.error || resVinculos.error;
     if (primerError) {
       feedback(`Error al cargar datos: ${primerError.message}`, true);
     }
+
+    // Calcular última actividad por alumno (para semáforos)
+    cacheUltimaActividad = {};
+    const registrarActividad = (lista) => {
+      (lista || []).forEach(item => {
+        if (!item?.alumno_id || !item?.creado_en) return;
+        const ts = new Date(item.creado_en).getTime();
+        if (!Number.isNaN(ts) && (!cacheUltimaActividad[item.alumno_id] || ts > cacheUltimaActividad[item.alumno_id])) {
+          cacheUltimaActividad[item.alumno_id] = ts;
+        }
+      });
+    };
+    registrarActividad(resSes.data);
+    registrarActividad(resFue.data);
+    registrarActividad(resHib.data);
 
     // 1. Sedes
     if (resSedes.error) {
@@ -571,6 +649,7 @@ export async function renderAdminPanel(container, perfilAdmin, onLogout) {
 
       document.getElementById('vinc-rol').disabled = false;
 
+      renderResumenSemaforo();
       renderUltimos();
       renderAlumnos();
       renderProfesionales();
