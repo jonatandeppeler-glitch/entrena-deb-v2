@@ -89,6 +89,18 @@ function formatearFechaCorta(fechaIso) {
   });
 }
 
+function formatearDiaMes(fechaIso) {
+  if (!fechaIso) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(fechaIso))) {
+    const [, m, d] = String(fechaIso).split('-');
+    return `${d}/${m}`;
+  }
+  return new Date(fechaIso).toLocaleDateString('es-AR', {
+    day: '2-digit',
+    month: '2-digit'
+  });
+}
+
 function resumenMarcaHibrido(reg) {
   if (!reg) return '';
   const partes = [];
@@ -115,6 +127,74 @@ function calcularHoyToca(dias, ultimaSesion) {
   const idxUltimo = dias.findIndex(d => d.dia === ultimaSesion.dia);
   const idxSiguiente = idxUltimo >= 0 ? (idxUltimo + 1) % dias.length : 0;
   return dias[idxSiguiente].dia;
+}
+
+// Gráfico de línea SVG liviano (sin dependencias externas)
+function renderGraficoLineaSVG(puntos, { color = '#22c55e', formatVal = (v) => String(v) } = {}) {
+  if (!puntos || puntos.length === 0) {
+    return `<p style="opacity:0.7; margin:8px 0 0 0; font-size:0.9rem;">Sin datos suficientes todavía.</p>`;
+  }
+
+  const W = 600;
+  const H = 190;
+  const padL = 48;
+  const padR = 20;
+  const padT = 22;
+  const padB = 30;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+
+  const vals = puntos.map(p => p.valor);
+  let minV = Math.min(...vals);
+  let maxV = Math.max(...vals);
+  if (minV === maxV) {
+    minV = Math.max(0, minV - 5);
+    maxV = maxV + 5;
+  } else {
+    const margen = (maxV - minV) * 0.15;
+    minV = Math.max(0, minV - margen);
+    maxV = maxV + margen;
+  }
+
+  const coords = puntos.map((p, i) => {
+    const x = puntos.length === 1
+      ? padL + innerW / 2
+      : padL + (i / (puntos.length - 1)) * innerW;
+    const y = padT + innerH - ((p.valor - minV) / (maxV - minV)) * innerH;
+    return { x, y, label: p.label, valor: p.valor };
+  });
+
+  const polyline = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const midV = (minV + maxV) / 2;
+
+  return `
+    <div style="width:100%; overflow-x:auto; margin-top:10px;">
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%; max-width:640px; height:auto; display:block;">
+        <!-- Líneas guía horizontales -->
+        <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="rgba(255,255,255,0.08)" />
+        <line x1="${padL}" y1="${padT + innerH / 2}" x2="${W - padR}" y2="${padT + innerH / 2}" stroke="rgba(255,255,255,0.08)" />
+        <line x1="${padL}" y1="${padT + innerH}" x2="${W - padR}" y2="${padT + innerH}" stroke="rgba(255,255,255,0.12)" />
+
+        <!-- Etiquetas eje Y -->
+        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="rgba(255,255,255,0.6)" font-size="10">${esc(formatVal(Math.round(maxV * 10) / 10))}</text>
+        <text x="${padL - 6}" y="${padT + innerH / 2 + 4}" text-anchor="end" fill="rgba(255,255,255,0.6)" font-size="10">${esc(formatVal(Math.round(midV * 10) / 10))}</text>
+        <text x="${padL - 6}" y="${padT + innerH + 4}" text-anchor="end" fill="rgba(255,255,255,0.6)" font-size="10">${esc(formatVal(Math.round(minV * 10) / 10))}</text>
+
+        <!-- Línea principal -->
+        ${coords.length > 1 ? `<polyline fill="none" stroke="${color}" stroke-width="2.5" points="${polyline}" />` : ''}
+
+        <!-- Puntos y etiquetas -->
+        ${coords.map((c, idx) => {
+          const mostrarFecha = coords.length <= 7 || idx === 0 || idx === coords.length - 1 || idx % Math.ceil(coords.length / 6) === 0;
+          return `
+            <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="${color}" />
+            <text x="${c.x.toFixed(1)}" y="${(c.y - 8).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="10">${esc(formatVal(c.valor))}</text>
+            ${mostrarFecha ? `<text x="${c.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="rgba(255,255,255,0.6)" font-size="10">${esc(c.label)}</text>` : ''}
+          `;
+        }).join('')}
+      </svg>
+    </div>
+  `;
 }
 
 export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
@@ -149,6 +229,10 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   // Estado Mediciones y Salud
   let consentimientoSalud = null;
   let historialMediciones = [];
+
+  // Estado Progreso (selectores)
+  let ejercicioProgresoFuerza = '';
+  let ejercicioProgresoHibrido = '';
 
   // Cronómetros activos por rutinaId
   const cronometros = new Map();
@@ -427,12 +511,15 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     }
 
     const cantTrofeos = trofeosDesbloqueados.length;
+    const tieneAlgunGrafico = config.switch_fuerza || config.switch_hibrido || config.switch_mediciones || config.switch_actividad_extra;
+
     const tabs = [
       config.switch_fuerza && { key: 'fuerza', label: 'Fuerza' },
       config.switch_hibrido && { key: 'hibrido', label: 'Híbrido' },
       config.switch_actividad_extra && { key: 'actividad_extra', label: 'Actividad Extra' },
       config.switch_nutricion && { key: 'nutricion', label: 'Nutrición' },
       config.switch_mediciones && { key: 'mediciones', label: 'Mediciones' },
+      tieneAlgunGrafico && { key: 'progreso', label: 'Progreso' },
       config.switch_gamificacion && { key: 'gamificacion', label: `Trofeos (${cantTrofeos})` }
     ].filter(Boolean);
 
@@ -472,6 +559,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     if (tabActiva === 'actividad_extra') return renderModuloActividadExtra(cont);
     if (tabActiva === 'nutricion') return renderModuloNutricion(cont);
     if (tabActiva === 'mediciones') return renderModuloMediciones(cont);
+    if (tabActiva === 'progreso') return renderModuloProgreso(cont);
     if (tabActiva === 'gamificacion') return renderModuloGamificacion(cont);
 
     cont.innerHTML = `
@@ -480,6 +568,168 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         <p style="opacity:0.75;">Esta sección va a estar disponible muy pronto.</p>
       </div>
     `;
+  }
+
+  // ==================== MÓDULO PROGRESO (GRÁFICOS) ====================
+  function renderModuloProgreso(cont) {
+    const bloques = [];
+
+    // 1. Gráfico Fuerza (1RM de ejercicios con rm_estimado)
+    if (config.switch_fuerza) {
+      const conRM = historialFuerza.filter(r => r.rm_estimado != null && Number(r.rm_estimado) > 0);
+      const ejerciciosUnicos = [...new Set(conRM.map(r => r.ejercicio).filter(Boolean))];
+      if (!ejercicioProgresoFuerza || !ejerciciosUnicos.includes(ejercicioProgresoFuerza)) {
+        ejercicioProgresoFuerza = ejerciciosUnicos[0] || '';
+      }
+
+      const puntosF = conRM
+        .filter(r => r.ejercicio === ejercicioProgresoFuerza)
+        .slice(0, 15)
+        .reverse()
+        .map(r => ({
+          label: formatearDiaMes(r.creado_en),
+          valor: Number(r.rm_estimado)
+        }));
+
+      const mejor1RM = puntosF.length ? Math.max(...puntosF.map(p => p.valor)) : null;
+
+      bloques.push(`
+        <div class="card">
+          <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <h3 style="margin:0;">Fuerza — Evolución de 1RM</h3>
+              ${mejor1RM ? `<small style="opacity:0.8;">Mejor marca: <strong>${mejor1RM} kg</strong></small>` : ''}
+            </div>
+            ${ejerciciosUnicos.length > 0 ? `
+              <select id="sel-prog-fuerza" style="min-width:200px;">
+                ${ejerciciosUnicos.map(ej => `<option value="${esc(ej)}" ${ej === ejercicioProgresoFuerza ? 'selected' : ''}>${esc(ej)}</option>`).join('')}
+              </select>
+            ` : ''}
+          </div>
+          ${ejerciciosUnicos.length === 0
+            ? `<p style="opacity:0.75; margin:10px 0 0 0;">Registrá al menos una serie en un ejercicio ancla (hasta 10 reps) para ver tu curva de 1RM.</p>`
+            : renderGraficoLineaSVG(puntosF, { color: '#22c55e', formatVal: (v) => `${v}kg` })
+          }
+        </div>
+      `);
+    }
+
+    // 2. Gráfico Híbrido (tiempo en segundos o reps/metros)
+    if (config.switch_hibrido) {
+      const ejerciciosH = [...new Set(historialHibrido.map(r => r.ejercicio).filter(Boolean))];
+      if (!ejercicioProgresoHibrido || !ejerciciosH.includes(ejercicioProgresoHibrido)) {
+        ejercicioProgresoHibrido = ejerciciosH[0] || '';
+      }
+
+      const regsEjH = historialHibrido
+        .filter(r => r.ejercicio === ejercicioProgresoHibrido)
+        .slice(0, 15)
+        .reverse();
+
+      const usaTiempo = regsEjH.some(r => r.tiempo_segundos != null);
+      const usaMetros = !usaTiempo && regsEjH.some(r => r.distancia_metros != null);
+
+      const puntosH = regsEjH
+        .map(r => {
+          const val = usaTiempo ? r.tiempo_segundos : (usaMetros ? r.distancia_metros : r.repeticiones);
+          return val != null ? { label: formatearDiaMes(r.creado_en), valor: Number(val) } : null;
+        })
+        .filter(Boolean);
+
+      const formatH = usaTiempo
+        ? (v) => formatearSegundos(v)
+        : (usaMetros ? (v) => `${v}m` : (v) => `${v}r`);
+
+      bloques.push(`
+        <div class="card">
+          <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h3 style="margin:0;">Híbrido — Evolución de Marcas</h3>
+            ${ejerciciosH.length > 0 ? `
+              <select id="sel-prog-hibrido" style="min-width:200px;">
+                ${ejerciciosH.map(ej => `<option value="${esc(ej)}" ${ej === ejercicioProgresoHibrido ? 'selected' : ''}>${esc(ej)}</option>`).join('')}
+              </select>
+            ` : ''}
+          </div>
+          ${ejerciciosH.length === 0
+            ? `<p style="opacity:0.75; margin:10px 0 0 0;">Registrá tus primeras marcas en Híbrido para ver la evolución.</p>`
+            : renderGraficoLineaSVG(puntosH, { color: '#38bdf8', formatVal: formatH })
+          }
+        </div>
+      `);
+    }
+
+    // 3. Gráfico Mediciones (Peso corporal)
+    if (config.switch_mediciones) {
+      const puntosPeso = historialMediciones
+        .filter(m => m.peso_kg != null)
+        .slice(0, 15)
+        .reverse()
+        .map(m => ({
+          label: formatearDiaMes(m.fecha),
+          valor: Number(m.peso_kg)
+        }));
+
+      bloques.push(`
+        <div class="card">
+          <h3 style="margin:0;">Mediciones — Evolución de Peso</h3>
+          ${puntosPeso.length === 0
+            ? `<p style="opacity:0.75; margin:10px 0 0 0;">Cargá tus mediciones para ver la evolución de peso.</p>`
+            : renderGraficoLineaSVG(puntosPeso, { color: '#f59e0b', formatVal: (v) => `${v}kg` })
+          }
+        </div>
+      `);
+    }
+
+    // 4. Actividad Extra (últimos registros en barras simples)
+    if (config.switch_actividad_extra) {
+      const ultimasAct = historialActividad.slice(0, 7).reverse();
+      const maxMin = Math.max(1, ...ultimasAct.map(a => Number(a.duracion_minutos) || 0));
+
+      bloques.push(`
+        <div class="card">
+          <h3 style="margin:0 0 10px 0;">Actividad Extra — Minutos Recientes</h3>
+          ${ultimasAct.length === 0 ? `
+            <p style="opacity:0.75; margin:0;">Todavía no hay actividades extras registradas.</p>
+          ` : `
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              ${ultimasAct.map(a => {
+                const mins = Number(a.duracion_minutos) || 0;
+                const pct = Math.round((mins / maxMin) * 100);
+                return `
+                  <div>
+                    <div class="row" style="justify-content:space-between; font-size:0.86rem; margin-bottom:3px;">
+                      <span>${esc(formatearDiaMes(a.fecha))} · ${esc(a.tipo_actividad)}</span>
+                      <strong>${mins} min</strong>
+                    </div>
+                    <div style="height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden;">
+                      <div style="width:${pct}%; height:100%; background:#a855f7;"></div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `);
+    }
+
+    cont.innerHTML = bloques.join('');
+
+    const selF = document.getElementById('sel-prog-fuerza');
+    if (selF) {
+      selF.onchange = () => {
+        ejercicioProgresoFuerza = selF.value;
+        renderModuloProgreso(cont);
+      };
+    }
+
+    const selH = document.getElementById('sel-prog-hibrido');
+    if (selH) {
+      selH.onchange = () => {
+        ejercicioProgresoHibrido = selH.value;
+        renderModuloProgreso(cont);
+      };
+    }
   }
 
   // ==================== MÓDULO ACTIVIDAD EXTRA ====================
@@ -586,7 +836,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     })();
 
     cont.innerHTML = `
-      <!-- 1. PLAN NUTRICIONAL ACTIVO -->
       <div class="card">
         <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
           <h3 style="margin:0;">Mi Plan Nutricional</h3>
@@ -608,7 +857,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         `}
       </div>
 
-      <!-- 2. CHECK-IN DIARIO DE COMIDAS -->
       <div class="card">
         <h3 style="margin-top:0;">Check-in Diario de Comidas</h3>
         <form id="form-checkin-comidas">
@@ -625,7 +873,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         </form>
       </div>
 
-      <!-- 3. HISTORIAL DE COMIDAS -->
       <div class="card">
         <h3 style="margin-top:0;">Historial de Check-ins</h3>
         ${historialComidas.length === 0 ? `
@@ -655,7 +902,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       </div>
     `;
 
-    // Compartir resumen semanal (para enviar a nutricionista)
     const btnCompartir = document.getElementById('btn-compartir-nutri');
     if (btnCompartir) {
       btnCompartir.onclick = async () => {
@@ -670,9 +916,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
           try {
             await navigator.share({ title: 'Resumen Nutricional', text: texto });
             return;
-          } catch (_) {
-            // Si canceló, no hacemos nada
-          }
+          } catch (_) {}
         }
         try {
           await navigator.clipboard.writeText(texto);
@@ -683,7 +927,6 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       };
     }
 
-    // Guardar check-in de comidas
     document.getElementById('form-checkin-comidas').onsubmit = async (e) => {
       e.preventDefault();
       const btn = document.getElementById('btn-guardar-comidas');
