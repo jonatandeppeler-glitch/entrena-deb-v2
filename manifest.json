@@ -1,0 +1,19 @@
+{
+  "name": "entrena.deb v2",
+  "short_name": "entrena.deb",
+  "description": "Plataforma de entrenamiento y seguimiento",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
