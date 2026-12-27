@@ -29,6 +29,14 @@ function esHoy(fechaIso) {
   );
 }
 
+function hoyISO() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function msRestantesEdicion(fechaIso) {
   if (!fechaIso) return 0;
   const diff = Date.now() - new Date(fechaIso).getTime();
@@ -61,6 +69,11 @@ function formatearSegundos(seg) {
 
 function formatearFechaCorta(fechaIso) {
   if (!fechaIso) return '';
+  // Si viene como YYYY-MM-DD evitar desfasaje de zona horaria
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(fechaIso))) {
+    const [y, m, d] = String(fechaIso).split('-');
+    return `${d}/${m}/${y}`;
+  }
   return new Date(fechaIso).toLocaleDateString('es-AR', {
     day: '2-digit',
     month: '2-digit',
@@ -119,6 +132,10 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
   let sesionesHistorial = [];
   let catalogoTrofeos = [];
   let trofeosDesbloqueados = [];
+
+  // Estado Mediciones y Salud
+  let consentimientoSalud = null;
+  let historialMediciones = [];
 
   // Cronómetros activos por rutinaId
   const cronometros = new Map();
@@ -303,7 +320,7 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
     ultimaSesionFuerza = sesionesHistorial.find(s => s.modulo === 'fuerza') || null;
     ultimaSesionHibrido = sesionesHistorial.find(s => s.modulo === 'hibrido') || null;
 
-    // 6. Gamificación (si está habilitada)
+    // 6. Gamificación
     if (config.switch_gamificacion) {
       const [{ data: catT }, { data: misT }] = await Promise.all([
         supabase.from('catalogo_trofeos').select('*').order('creado_en', { ascending: true }),
@@ -312,6 +329,26 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       catalogoTrofeos = catT || [];
       trofeosDesbloqueados = misT || [];
       await evaluarYDesbloquearTrofeos();
+    }
+
+    // 7. Consentimiento de Salud y Mediciones
+    if (config.switch_mediciones) {
+      const [{ data: cons }, { data: meds }] = await Promise.all([
+        supabase
+          .from('consentimientos_salud')
+          .select('*')
+          .eq('alumno_id', perfilAlumno.id)
+          .maybeSingle(),
+        supabase
+          .from('mediciones')
+          .select('*')
+          .eq('alumno_id', perfilAlumno.id)
+          .order('fecha', { ascending: false })
+          .order('creado_en', { ascending: false })
+          .limit(50)
+      ]);
+      consentimientoSalud = cons || null;
+      historialMediciones = meds || [];
     }
 
     // Días Fuerza
@@ -377,6 +414,11 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
       return;
     }
 
+    if (tabActiva === 'mediciones') {
+      renderModuloMediciones(cont);
+      return;
+    }
+
     if (tabActiva === 'gamificacion') {
       renderModuloGamificacion(cont);
       return;
@@ -388,6 +430,182 @@ export async function renderAlumnoPanel(container, perfilAlumno, onLogout) {
         <p style="opacity:0.75;">Esta sección va a estar disponible muy pronto.</p>
       </div>
     `;
+  }
+
+  // ==================== MÓDULO MEDICIONES Y SALUD ====================
+  function renderModuloMediciones(cont) {
+    const firmado = !!consentimientoSalud?.acepto_terminos;
+
+    cont.innerHTML = `
+      <!-- 1. CONSENTIMIENTO DE SALUD -->
+      <div class="card">
+        <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h3 style="margin:0;">Declaración y Consentimiento de Salud</h3>
+          <span class="badge">${firmado ? `✓ Firmado (${esc(formatearFechaCorta(consentimientoSalud.firmado_en))})` : '⚠ Pendiente'}</span>
+        </div>
+
+        <form id="form-consentimiento-salud">
+          <div class="row" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="sal-lesiones" type="text" maxlength="250" value="${esc(consentimientoSalud?.lesiones_patologias || '')}" placeholder="Lesiones, cirugías o patologías (opcional)" style="flex:1; min-width:220px;" />
+            <input id="sal-medicacion" type="text" maxlength="250" value="${esc(consentimientoSalud?.medicacion || '')}" placeholder="Medicación habitual (opcional)" style="flex:1; min-width:220px;" />
+          </div>
+
+          <div class="row" style="gap:16px; flex-wrap:wrap; align-items:center; margin-bottom:12px; font-size:0.92rem;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input id="sal-apto" type="checkbox" ${consentimientoSalud?.apto_medico_vigente ? 'checked' : ''} />
+              Cuento con apto médico vigente
+            </label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input id="sal-acepto" type="checkbox" ${firmado ? 'checked' : ''} required />
+              Declaro que los datos son verídicos y acepto el consentimiento informado para entrenar
+            </label>
+          </div>
+
+          <button type="submit" id="btn-guardar-salud">${firmado ? 'Actualizar declaración' : '✓ Firmar consentimiento'}</button>
+        </form>
+      </div>
+
+      <!-- 2. NUEVA MEDICIÓN -->
+      <div class="card">
+        <h3 style="margin-top:0;">Registrar Medición</h3>
+        <form id="form-nueva-medicion">
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="med-fecha" type="date" value="${hoyISO()}" required style="width:155px;" />
+            <input id="med-peso" type="number" step="0.1" min="20" max="300" placeholder="Peso (kg)" required style="width:120px;" />
+            <input id="med-cintura" type="number" step="0.1" min="30" max="200" placeholder="Cintura (cm)" style="width:125px;" />
+            <input id="med-cadera" type="number" step="0.1" min="30" max="200" placeholder="Cadera (cm)" style="width:125px;" />
+            <input id="med-brazo" type="number" step="0.1" min="15" max="80" placeholder="Brazo (cm)" style="width:120px;" />
+            <input id="med-muslo" type="number" step="0.1" min="25" max="120" placeholder="Muslo (cm)" style="width:120px;" />
+            <input id="med-pecho" type="number" step="0.1" min="40" max="200" placeholder="Pecho (cm)" style="width:120px;" />
+          </div>
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <input id="med-obs" type="text" maxlength="250" placeholder="Observaciones (ej: en ayunas, mañana...)" style="flex:1; min-width:200px;" />
+            <button type="submit" id="btn-guardar-medicion">+ Guardar medición</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 3. HISTORIAL DE MEDICIONES -->
+      <div class="card">
+        <h3 style="margin-top:0;">Historial de Mediciones</h3>
+        ${historialMediciones.length === 0 ? `
+          <p style="opacity:0.75; margin:0;">Todavía no tenés mediciones registradas.</p>
+        ` : `
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            ${historialMediciones.map((m, idx) => {
+              const anterior = historialMediciones[idx + 1];
+              let deltaHtml = '';
+              if (anterior && m.peso_kg != null && anterior.peso_kg != null) {
+                const diff = Math.round((Number(m.peso_kg) - Number(anterior.peso_kg)) * 10) / 10;
+                const signo = diff > 0 ? '+' : '';
+                deltaHtml = `<small style="margin-left:6px; opacity:0.8;">(${signo}${diff} kg)</small>`;
+              }
+
+              const perims = m.perimetros && typeof m.perimetros === 'object'
+                ? Object.entries(m.perimetros)
+                    .filter(([, v]) => v != null && v !== '')
+                    .map(([k, v]) => `${k}: ${v} cm`)
+                : [];
+
+              return `
+                <div style="padding:10px; border-radius:6px; background:rgba(255,255,255,0.04);">
+                  <div class="row" style="justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div>
+                      <strong>${esc(formatearFechaCorta(m.fecha))}</strong>
+                      ${m.peso_kg != null ? ` · <span class="badge">${esc(m.peso_kg)} kg</span>${deltaHtml}` : ''}
+                      ${m.masa_grasa_estimada != null ? ` · <span class="badge">Grasa: ${esc(m.masa_grasa_estimada)}%</span>` : ''}
+                      ${m.masa_muscular_estimada != null ? ` · <span class="badge">Músculo: ${esc(m.masa_muscular_estimada)} kg</span>` : ''}
+                    </div>
+                    <small style="opacity:0.65;">Cargado por: ${esc(m.rol_registrador || 'alumno')}</small>
+                  </div>
+                  ${perims.length > 0 ? `<div style="margin-top:6px; font-size:0.88rem; opacity:0.85;">Perímetros: ${esc(perims.join(' · '))}</div>` : ''}
+                  ${m.observaciones ? `<small style="display:block; margin-top:4px; opacity:0.75;">Nota: ${esc(m.observaciones)}</small>` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+
+    // Guardar consentimiento
+    const formSalud = document.getElementById('form-consentimiento-salud');
+    if (formSalud) {
+      formSalud.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('btn-guardar-salud');
+        const acepto = document.getElementById('sal-acepto').checked;
+        if (!acepto) {
+          return feedback('Tenés que aceptar el consentimiento informado para guardarlo.', true);
+        }
+
+        const payload = {
+          alumno_id: perfilAlumno.id,
+          acepto_terminos: true,
+          apto_medico_vigente: document.getElementById('sal-apto').checked,
+          lesiones_patologias: document.getElementById('sal-lesiones').value.trim() || null,
+          medicacion: document.getElementById('sal-medicacion').value.trim() || null,
+          actualizado_en: new Date().toISOString()
+        };
+
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('consentimientos_salud')
+          .upsert(payload, { onConflict: 'alumno_id' });
+        btn.disabled = false;
+
+        if (error) return feedback(`Error al guardar consentimiento: ${error.message}`, true);
+
+        await cargarDatos();
+        feedback('Consentimiento de salud guardado correctamente.');
+        renderModuloMediciones(cont);
+      };
+    }
+
+    // Guardar nueva medición
+    const formMed = document.getElementById('form-nueva-medicion');
+    if (formMed) {
+      formMed.onsubmit = async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('btn-guardar-medicion');
+        const fecha = document.getElementById('med-fecha').value;
+        const peso = Number(document.getElementById('med-peso').value);
+        const obs = document.getElementById('med-obs').value.trim() || null;
+
+        const perimetros = {};
+        const camposPerim = [
+          ['Cintura', 'med-cintura'],
+          ['Cadera', 'med-cadera'],
+          ['Brazo', 'med-brazo'],
+          ['Muslo', 'med-muslo'],
+          ['Pecho', 'med-pecho']
+        ];
+        camposPerim.forEach(([label, id]) => {
+          const val = document.getElementById(id).value.trim();
+          if (val !== '') perimetros[label] = Number(val);
+        });
+
+        btn.disabled = true;
+        const { error } = await supabase
+          .from('mediciones')
+          .insert({
+            alumno_id: perfilAlumno.id,
+            registrado_por_id: perfilAlumno.id,
+            rol_registrador: 'alumno',
+            fecha,
+            peso_kg: peso,
+            perimetros: Object.keys(perimetros).length > 0 ? perimetros : null,
+            observaciones: obs
+          });
+        btn.disabled = false;
+
+        if (error) return feedback(`Error al guardar medición: ${error.message}`, true);
+
+        await cargarDatos();
+        feedback('Medición registrada correctamente.');
+        renderModuloMediciones(cont);
+      };
+    }
   }
 
   // ==================== MÓDULO GAMIFICACIÓN / TROFEOS ====================
