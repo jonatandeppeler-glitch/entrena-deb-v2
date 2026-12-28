@@ -265,15 +265,21 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
 
   async function cargarHistorial() {
     const { data } = await supabase
-      .from('registros_series')
-      .select('ejercicio_id, peso_kg, repeticiones')
+      .from('registro_fuerza')
+      .select('rutina_id, ejercicio, peso_kg, reps, rm_estimado, creado_en')
       .eq('alumno_id', perfilAlumno.id)
-      .order('created_at', { ascending: false });
+      .order('creado_en', { ascending: false })
+      .limit(200);
 
     registrosHistorial = {};
     (data || []).forEach(reg => {
-      if (!registrosHistorial[reg.ejercicio_id]) {
-        registrosHistorial[reg.ejercicio_id] = reg;
+      const dato = { peso_kg: reg.peso_kg, repeticiones: reg.reps };
+      if (reg.rutina_id && !registrosHistorial[reg.rutina_id]) {
+        registrosHistorial[reg.rutina_id] = dato;
+      }
+      const claveNombre = (reg.ejercicio || '').toLowerCase();
+      if (claveNombre && !registrosHistorial[claveNombre]) {
+        registrosHistorial[claveNombre] = dato;
       }
     });
   }
