@@ -5,7 +5,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({
   '<': '&lt;',
   '>': '&gt;',
   '"': '"',
-  "'": '''
+  "'": '&#39;'
 }[c]));
 
 export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig, onLogout) {
