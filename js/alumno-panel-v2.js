@@ -306,6 +306,15 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     else if (vista === 'celebracion') renderTarjeta4Continuacion(root);
   }
 
+const TITULOS_FANTASIA = [
+    '🔥 Misión: Activar Motores',
+    '⚡ Modo Imparable',
+    '💥 Pura Potencia',
+    '🚀 Nivel Jefe',
+    '🏆 Cierre a Todo Ritmo',
+    '🦾 Sin Excusas'
+  ];
+
   // TARJETA 1: CARRUSEL DE DÍAS
   function renderTarjeta1Dias(root) {
     limpiarTimers();
@@ -318,20 +327,43 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       </div>
 
       <div class="duo-card">
-        <h3 style="margin:0 0 4px 0; color:#f8fafc;">Esta semana te toca</h3>
-        <p style="margin:0 0 14px 0; color:#94a3b8; font-size:0.9rem;">Deslizá y tocá el día que vas a entrenar hoy:</p>
+        <h3 style="margin:0 0 2px 0; color:#f8fafc; font-family:'Fredoka', sans-serif; font-size:1.35rem;">Tu semana de entrenamiento</h3>
+        <p style="margin:0 0 14px 0; color:#94a3b8; font-size:0.9rem;">Deslizá y elegí qué misión vas a completar hoy:</p>
 
         ${dias.length === 0 ? `<p style="color:#94a3b8;">No tenés rutinas cargadas en ${moduloActivo}.</p>` : `
           <div class="carrusel-dias">
-            ${dias.map(d => {
+            ${dias.map((d, idx) => {
               const hechos = d.ejercicios.filter(e => ejerciciosCompletadosHoy.has(String(e.id))).length;
+              const tituloFantasia = TITULOS_FANTASIA[idx % TITULOS_FANTASIA.length];
+              const previewEj = d.ejercicios.slice(0, 4);
+              const restantes = d.ejercicios.length - previewEj.length;
+
               return `
                 <div class="dia-card" data-elegir-dia="${d.num}">
-                  <div style="font-size:1.3rem; font-weight:900; color:#f8fafc;">${esc(d.label)}</div>
-                  <div style="color:#1cb0f6; font-weight:800; margin-top:6px;">${d.ejercicios.length} ejercicios</div>
-                  ${hechos > 0 ? `<div style="color:#58cc02; font-size:0.85rem; font-weight:800; margin-top:6px;">✅ ${hechos}/${d.ejercicios.length} hoy</div>` : ''}
-                  <div style="margin-top:14px;">
-                    <span class="duo-btn" style="display:inline-block; padding:8px 18px; font-size:0.85rem;">Empezar →</span>
+                  <div style="width:100%;">
+                    <span style="display:inline-block; background:#0f172a; border:2px solid #334155; color:#1cb0f6; padding:4px 12px; border-radius:999px; font-size:0.8rem; font-weight:900; text-transform:uppercase; letter-spacing:0.5px;">
+                      ${esc(d.label)} · ${d.ejercicios.length} ejercicios
+                    </span>
+                    <div style="font-family:'Fredoka', sans-serif; font-size:1.45rem; font-weight:700; color:#f8fafc; margin-top:10px; line-height:1.2;">
+                      ${tituloFantasia}
+                    </div>
+                  </div>
+
+                  <div style="width:100%; display:flex; flex-direction:column; gap:8px; margin:18px 0;">
+                    ${previewEj.map(ej => `
+                      <div style="background:#0f172a; border:2px solid #273b45; border-radius:12px; padding:10px 12px; font-size:0.9rem; font-weight:800; color:#e2e8f0; text-align:left; display:flex; align-items:center; gap:8px;">
+                        <span style="color:#58cc02;">●</span>
+                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ej.ejercicio)}</span>
+                      </div>
+                    `).join('')}
+                    ${restantes > 0 ? `<div style="font-size:0.82rem; color:#94a3b8; font-weight:800;">+ ${restantes} ejercicio${restantes > 1 ? 's' : ''} más</div>` : ''}
+                  </div>
+
+                  <div style="width:100%;">
+                    ${hechos > 0 ? `<div style="color:#58cc02; font-size:0.85rem; font-weight:800; margin-bottom:8px;">✅ ${hechos}/${d.ejercicios.length} completados hoy</div>` : ''}
+                    <span class="duo-btn" style="display:block; width:100%; box-sizing:border-box; font-family:'Fredoka', sans-serif; font-size:1.05rem;">
+                      ¡Vamos a entrenar! →
+                    </span>
                   </div>
                 </div>
               `;
@@ -356,7 +388,6 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       };
     });
   }
-
   // TARJETA 2: ELEGIR EJERCICIO DEL DÍA
   function renderTarjeta2Ejercicios(root) {
     limpiarTimers();
