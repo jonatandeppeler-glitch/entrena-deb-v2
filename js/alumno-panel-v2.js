@@ -17,6 +17,14 @@ const TITULOS_FANTASIA = [
   '🦾 Sin Excusas'
 ];
 
+function calcular1RM(peso, reps) {
+  const p = Number(peso);
+  const r = Number(reps);
+  if (!p || p <= 0 || !r || r <= 0 || r > 10) return null;
+  if (r === 1) return Math.round(p * 10) / 10;
+  return Math.round(p * (1 + r / 30) * 10) / 10;
+}
+
 function formatearSegundos(seg) {
   if (seg == null || Number.isNaN(Number(seg))) return '0:00';
   const total = Math.max(0, Math.round(Number(seg)));
@@ -41,13 +49,24 @@ function parsearTiempoASegundos(valor) {
   return seg;
 }
 
+function resumenMarcaHibrido(reg) {
+  if (!reg) return '';
+  const partes = [];
+  if (reg.tiempo_segundos != null) partes.push(`⏱ ${formatearSegundos(reg.tiempo_segundos)}`);
+  if (reg.distancia_metros != null) partes.push(`${reg.distancia_metros} m`);
+  return partes.join(' · ') || 'Completado';
+}
+
 export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig, onLogout) {
   let moduloActivo = 'fuerza'; // 'fuerza' | 'hibrido'
-  let vista = 'dias'; // 'dias' | 'ejercicios' | 'entrenando' | 'topset' | 'celebracion'
+  let vista = 'dias'; // 'dias' | 'ejercicios' | 'entrenando' | 'topset' | 'cerrar_sesion' | 'celebracion'
 
   let rutinas = [];
-  let registrosHistorialFuerza = {};  // rutina_id o nombre -> { peso_kg, repeticiones }
-  let registrosHistorialHibrido = {}; // rutina_id o nombre -> { tiempo_segundos }
+  let registrosHistorialFuerza = {};  // rutina_id o nombre -> { peso_kg, repeticiones, rm_estimado }
+  let registrosHistorialHibrido = {}; // rutina_id o nombre -> { tiempo_segundos, distancia_metros }
+  let ultimaSesionFuerza = null;
+  let ultimaSesionHibrido = null;
+
   let ejerciciosCompletadosHoy = new Set(); // String(rutina.id)
   let seriesCompletadas = {}; // String(rutina.id) -> [bool, ...]
 
@@ -55,7 +74,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
   let ejercicioActivoId = null;
   let ultimaCelebracion = null;
 
-  // Timers controlados (descanso fuerza + cronómetro ascendente híbrido)
+  // Timers controlados
   let intervaloDescanso = null;
   let tiempoRestante = 0;
 
@@ -135,6 +154,10 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         flex-direction: column;
         margin-bottom: 0;
       }
+      .duo-card.ancla-card {
+        border-color: #ffc800;
+        box-shadow: 0 0 22px rgba(255, 200, 0, 0.16);
+      }
       .duo-btn {
         background: #58cc02;
         color: #ffffff;
@@ -162,7 +185,13 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         color: #cbd5e1;
       }
 
-      /* Carrusel horizontal de días (Tarjeta 1 — formato vertical alto) */
+      /* Carrusel con flechas (Tarjeta 1) */
+      .carrusel-shell {
+        flex: 1;
+        position: relative;
+        display: flex;
+        align-items: stretch;
+      }
       .carrusel-dias {
         flex: 1;
         display: flex;
@@ -170,25 +199,57 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         gap: 12px;
         overflow-x: auto;
         scroll-snap-type: x mandatory;
-        padding: 6px 2px 10px 2px;
+        scroll-behavior: smooth;
+        padding: 6px 6px 10px 6px;
         scrollbar-width: none;
       }
       .carrusel-dias::-webkit-scrollbar { display: none; }
+      .carrusel-arrow {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 10;
+        width: 38px;
+        height: 38px;
+        border-radius: 50%;
+        border: 2px solid #334155;
+        background: rgba(15, 23, 42, 0.92);
+        color: #f8fafc;
+        font-size: 1.5rem;
+        font-weight: 900;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+      }
+      .carrusel-arrow:hover {
+        border-color: #1cb0f6;
+        color: #1cb0f6;
+      }
+      .carrusel-arrow.left { left: -6px; }
+      .carrusel-arrow.right { right: -6px; }
+
       .dia-card {
         scroll-snap-align: center;
-        flex: 0 0 84%;
+        flex: 0 0 86%;
         min-height: 52dvh;
         background: linear-gradient(180deg, #1e293b 0%, #131f24 100%);
         border: 2px solid #334155;
         border-bottom: 5px solid #0f172a;
         border-radius: 22px;
-        padding: 28px 20px;
+        padding: 26px 20px;
         text-align: center;
         cursor: pointer;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
         align-items: center;
+      }
+      .dia-card.hoy-toca {
+        border-color: #58cc02;
+        box-shadow: 0 0 20px rgba(88, 204, 2, 0.18);
       }
       .dia-card:active {
         transform: translateY(2px);
@@ -202,8 +263,8 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         border: 2px solid #334155;
         border-bottom: 4px solid #0f172a;
         border-radius: 16px;
-        padding: 16px;
-        margin-bottom: 12px;
+        padding: 15px 16px;
+        margin-bottom: 10px;
         color: #f8fafc;
         cursor: pointer;
         display: flex;
@@ -211,20 +272,53 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         align-items: center;
         gap: 10px;
       }
+      .ej-opcion.ancla {
+        border-color: #ffc800;
+        background: linear-gradient(90deg, rgba(255, 200, 0, 0.12), #1e293b 65%);
+      }
       .ej-opcion.hecho {
         border-color: #58cc02;
         background: rgba(88, 204, 2, 0.1);
+      }
+
+      /* Banner de Ejercicio Ancla (Tarjeta 3) */
+      .ancla-banner {
+        background: linear-gradient(90deg, rgba(255, 200, 0, 0.2), rgba(255, 200, 0, 0.06));
+        border: 2px solid #ffc800;
+        border-radius: 14px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* Chips de info (RIR, series, notas) */
+      .info-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 8px 0 12px 0;
+      }
+      .info-chip {
+        background: #1e293b;
+        border: 1px solid #334155;
+        color: #e2e8f0;
+        padding: 5px 10px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 800;
       }
 
       /* Barra de series (Tarjeta 3 - Fuerza) */
       .barra-series {
         display: flex;
         gap: 8px;
-        margin: 18px 0;
+        margin: 14px 0 18px 0;
       }
       .bloque-serie {
         flex: 1;
-        height: 60px;
+        height: 58px;
         border-radius: 14px;
         background: #1e293b;
         border: 2px solid #334155;
@@ -249,8 +343,8 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         background: #0f172a;
         border: 2px solid #1cb0f6;
         border-radius: 20px;
-        padding: 24px 16px;
-        margin: 14px 0 18px 0;
+        padding: 22px 16px;
+        margin: 12px 0 16px 0;
         text-align: center;
       }
       .crono-display {
@@ -259,7 +353,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         font-weight: 700;
         color: #1cb0f6;
         letter-spacing: 2px;
-        margin: 6px 0 18px 0;
+        margin: 6px 0 16px 0;
       }
 
       #btn-ir-topset,
@@ -272,8 +366,8 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         background: #0f172a;
         border: 2px solid #1cb0f6;
         border-radius: 16px;
-        padding: 14px 16px;
-        margin-bottom: 14px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -295,18 +389,48 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         transition: width 0.3s ease;
       }
 
-      /* Inputs grandes (Tarjeta 4) */
+      /* Selector RPE (1 a 10) */
+      .rpe-grid {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+        margin: 12px 0 18px 0;
+      }
+      .rpe-btn {
+        height: 48px;
+        border-radius: 12px;
+        background: #1e293b;
+        border: 2px solid #334155;
+        border-bottom: 4px solid #0f172a;
+        color: #f8fafc;
+        font-family: 'Fredoka', sans-serif;
+        font-size: 1.15rem;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .rpe-btn.activo {
+        background: #ffc800;
+        border-color: #ca8a04;
+        color: #0f172a;
+      }
+
+      /* Inputs grandes */
       .duo-input {
         width: 100%;
         background: #0f172a;
         color: #ffffff;
         border: 2px solid #334155;
         border-radius: 14px;
-        padding: 16px;
-        font-size: 1.35rem;
+        padding: 15px;
+        font-size: 1.3rem;
         font-weight: 800;
         text-align: center;
         box-sizing: border-box;
+      }
+      .duo-input.texto {
+        font-size: 1rem;
+        font-weight: 700;
+        text-align: left;
       }
       .duo-input:focus {
         outline: none;
@@ -338,7 +462,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
   async function cargarRutinas() {
     const { data } = await supabase
       .from('rutinas_asignadas')
-      .select('*')
+      .select('*, catalogo:ejercicio_id(video_url, url_media, es_ancla, grupo_muscular)')
       .eq('alumno_id', perfilAlumno.id)
       .eq('activo', true)
       .order('dia_num', { ascending: true })
@@ -348,7 +472,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
   }
 
   async function cargarHistorial() {
-    const [{ data: dataF }, { data: dataH }] = await Promise.all([
+    const [{ data: dataF }, { data: dataH }, { data: dataSes }] = await Promise.all([
       supabase
         .from('registro_fuerza')
         .select('rutina_id, ejercicio, peso_kg, reps, rm_estimado, creado_en')
@@ -357,15 +481,21 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         .limit(200),
       supabase
         .from('registro_hibrido')
-        .select('rutina_id, ejercicio, tiempo_segundos, creado_en')
+        .select('rutina_id, ejercicio, tiempo_segundos, distancia_metros, creado_en')
         .eq('alumno_id', perfilAlumno.id)
         .order('creado_en', { ascending: false })
-        .limit(200)
+        .limit(200),
+      supabase
+        .from('registro_sesiones')
+        .select('modulo, dia, dia_num, creado_en')
+        .eq('alumno_id', perfilAlumno.id)
+        .order('creado_en', { ascending: false })
+        .limit(50)
     ]);
 
     registrosHistorialFuerza = {};
     (dataF || []).forEach(reg => {
-      const dato = { peso_kg: reg.peso_kg, repeticiones: reg.reps };
+      const dato = { peso_kg: reg.peso_kg, repeticiones: reg.reps, rm_estimado: reg.rm_estimado };
       if (reg.rutina_id && !registrosHistorialFuerza[reg.rutina_id]) {
         registrosHistorialFuerza[reg.rutina_id] = dato;
       }
@@ -377,8 +507,11 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
 
     registrosHistorialHibrido = {};
     (dataH || []).forEach(reg => {
-      if (reg.tiempo_segundos == null) return;
-      const dato = { tiempo_segundos: reg.tiempo_segundos };
+      if (reg.tiempo_segundos == null && reg.distancia_metros == null) return;
+      const dato = {
+        tiempo_segundos: reg.tiempo_segundos,
+        distancia_metros: reg.distancia_metros
+      };
       if (reg.rutina_id && !registrosHistorialHibrido[reg.rutina_id]) {
         registrosHistorialHibrido[reg.rutina_id] = dato;
       }
@@ -387,6 +520,10 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         registrosHistorialHibrido[claveNombre] = dato;
       }
     });
+
+    const sesiones = dataSes || [];
+    ultimaSesionFuerza = sesiones.find(s => s.modulo === 'fuerza') || null;
+    ultimaSesionHibrido = sesiones.find(s => s.modulo === 'hibrido') || null;
   }
 
   function obtenerDiasDelModulo() {
@@ -403,7 +540,16 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         }
         map[r.dia_num].ejercicios.push(r);
       });
-    return Object.values(map);
+    return Object.values(map).sort((a, b) => a.num - b.num);
+  }
+
+  function calcularDiaSugerido(dias) {
+    if (dias.length === 0) return null;
+    const ultima = moduloActivo === 'fuerza' ? ultimaSesionFuerza : ultimaSesionHibrido;
+    if (!ultima) return dias[0].num;
+    const idx = dias.findIndex(d => d.label === ultima.dia || d.num === ultima.dia_num);
+    const idxSig = idx >= 0 ? (idx + 1) % dias.length : 0;
+    return dias[idxSig].num;
   }
 
   function render() {
@@ -414,13 +560,16 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     else if (vista === 'ejercicios') renderTarjeta2Ejercicios(root);
     else if (vista === 'entrenando') renderTarjeta3Entrenando(root);
     else if (vista === 'topset') renderTarjeta4TopSet(root);
+    else if (vista === 'cerrar_sesion') renderTarjetaCerrarSesion(root);
     else if (vista === 'celebracion') renderTarjeta4Continuacion(root);
   }
 
-  // TARJETA 1: CARRUSEL DE DÍAS
+  // TARJETA 1: CARRUSEL DE DÍAS CON FLECHAS Y "HOY TOCA"
   function renderTarjeta1Dias(root) {
     limpiarTimers(true);
     const dias = obtenerDiasDelModulo();
+    const diaSugeridoNum = calcularDiaSugerido(dias);
+    const ultimaSes = moduloActivo === 'fuerza' ? ultimaSesionFuerza : ultimaSesionHibrido;
 
     root.innerHTML = `
       <div class="row" style="gap:8px; margin-bottom:14px;">
@@ -429,47 +578,69 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       </div>
 
       <div class="duo-card">
-        <h3 style="margin:0 0 2px 0; color:#f8fafc; font-family:'Fredoka', sans-serif; font-size:1.35rem;">Tu semana de entrenamiento</h3>
-        <p style="margin:0 0 14px 0; color:#94a3b8; font-size:0.9rem;">Deslizá y elegí qué misión vas a completar hoy:</p>
+        <div class="row" style="justify-content:space-between; align-items:center; gap:8px;">
+          <h3 style="margin:0; color:#f8fafc; font-family:'Fredoka', sans-serif; font-size:1.35rem;">Tu semana de entrenamiento</h3>
+        </div>
+        <p style="margin:4px 0 12px 0; color:#94a3b8; font-size:0.88rem;">
+          Deslizá o usá las flechas para elegir tu misión.${ultimaSes ? ` Última: <strong style="color:#cbd5e1;">${esc(ultimaSes.dia)}</strong>.` : ''}
+        </p>
 
         ${dias.length === 0 ? `<p style="color:#94a3b8;">No tenés rutinas cargadas en ${moduloActivo}.</p>` : `
-          <div class="carrusel-dias">
-            ${dias.map((d, idx) => {
-              const hechos = d.ejercicios.filter(e => ejerciciosCompletadosHoy.has(String(e.id))).length;
-              const tituloFantasia = TITULOS_FANTASIA[idx % TITULOS_FANTASIA.length];
-              const previewEj = d.ejercicios.slice(0, 4);
-              const restantes = d.ejercicios.length - previewEj.length;
+          <div class="carrusel-shell">
+            ${dias.length > 1 ? `<button type="button" class="carrusel-arrow left" id="btn-car-prev" aria-label="Día anterior">‹</button>` : ''}
+            <div class="carrusel-dias" id="carrusel-dias">
+              ${dias.map((d, idx) => {
+                const hechos = d.ejercicios.filter(e => ejerciciosCompletadosHoy.has(String(e.id))).length;
+                const esHoyToca = d.num === diaSugeridoNum;
+                const tituloFantasia = TITULOS_FANTASIA[idx % TITULOS_FANTASIA.length];
+                const previewEj = d.ejercicios.slice(0, 4);
+                const restantes = d.ejercicios.length - previewEj.length;
 
-              return `
-                <div class="dia-card" data-elegir-dia="${d.num}">
-                  <div style="width:100%;">
-                    <span style="display:inline-block; background:#0f172a; border:2px solid #334155; color:#1cb0f6; padding:4px 12px; border-radius:999px; font-size:0.8rem; font-weight:900; text-transform:uppercase; letter-spacing:0.5px;">
-                      ${esc(d.label)} · ${d.ejercicios.length} ejercicios
-                    </span>
-                    <div style="font-family:'Fredoka', sans-serif; font-size:1.45rem; font-weight:700; color:#f8fafc; margin-top:10px; line-height:1.2;">
-                      ${tituloFantasia}
+                return `
+                  <div class="dia-card ${esHoyToca ? 'hoy-toca' : ''}" data-elegir-dia="${d.num}">
+                    <div style="width:100%;">
+                      <div style="display:flex; justify-content:center; gap:6px; flex-wrap:wrap;">
+                        <span style="display:inline-block; background:#0f172a; border:2px solid #334155; color:#1cb0f6; padding:4px 12px; border-radius:999px; font-size:0.78rem; font-weight:900; text-transform:uppercase;">
+                          ${esc(d.label)} · ${d.ejercicios.length} ej.
+                        </span>
+                        ${esHoyToca ? `
+                          <span style="display:inline-block; background:#58cc02; color:#0f172a; padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:900; text-transform:uppercase;">
+                            ★ Hoy toca
+                          </span>
+                        ` : ''}
+                      </div>
+                      <div style="font-family:'Fredoka', sans-serif; font-size:1.45rem; font-weight:700; color:#f8fafc; margin-top:10px; line-height:1.2;">
+                        ${tituloFantasia}
+                      </div>
+                    </div>
+
+                    <div style="width:100%; display:flex; flex-direction:column; gap:8px; margin:16px 0;">
+                      ${previewEj.map(ej => {
+                        const esAncla = !!ej.catalogo?.es_ancla;
+                        return `
+                          <div style="background:#0f172a; border:2px solid ${esAncla ? '#ffc800' : '#273b45'}; border-radius:12px; padding:10px 12px; font-size:0.88rem; font-weight:800; color:#e2e8f0; text-align:left; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <div style="display:flex; align-items:center; gap:8px; overflow:hidden;">
+                              <span style="color:${esAncla ? '#ffc800' : (moduloActivo === 'hibrido' ? '#1cb0f6' : '#58cc02')};">${esAncla ? '★' : '●'}</span>
+                              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ej.ejercicio)}</span>
+                            </div>
+                            ${esAncla ? `<span style="font-size:0.7rem; color:#ffc800; font-weight:900; flex-shrink:0;">ANCLA</span>` : ''}
+                          </div>
+                        `;
+                      }).join('')}
+                      ${restantes > 0 ? `<div style="font-size:0.82rem; color:#94a3b8; font-weight:800;">+ ${restantes} ejercicio${restantes > 1 ? 's' : ''} más</div>` : ''}
+                    </div>
+
+                    <div style="width:100%;">
+                      ${hechos > 0 ? `<div style="color:#58cc02; font-size:0.85rem; font-weight:800; margin-bottom:8px;">✅ ${hechos}/${d.ejercicios.length} completados hoy</div>` : ''}
+                      <span class="duo-btn ${moduloActivo === 'hibrido' ? 'secondary' : ''}" style="display:block; width:100%; box-sizing:border-box; font-family:'Fredoka', sans-serif; font-size:1.05rem;">
+                        ¡Vamos a entrenar! →
+                      </span>
                     </div>
                   </div>
-
-                  <div style="width:100%; display:flex; flex-direction:column; gap:8px; margin:18px 0;">
-                    ${previewEj.map(ej => `
-                      <div style="background:#0f172a; border:2px solid #273b45; border-radius:12px; padding:10px 12px; font-size:0.9rem; font-weight:800; color:#e2e8f0; text-align:left; display:flex; align-items:center; gap:8px;">
-                        <span style="color:${moduloActivo === 'hibrido' ? '#1cb0f6' : '#58cc02'};">●</span>
-                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ej.ejercicio)}</span>
-                      </div>
-                    `).join('')}
-                    ${restantes > 0 ? `<div style="font-size:0.82rem; color:#94a3b8; font-weight:800;">+ ${restantes} ejercicio${restantes > 1 ? 's' : ''} más</div>` : ''}
-                  </div>
-
-                  <div style="width:100%;">
-                    ${hechos > 0 ? `<div style="color:#58cc02; font-size:0.85rem; font-weight:800; margin-bottom:8px;">✅ ${hechos}/${d.ejercicios.length} completados hoy</div>` : ''}
-                    <span class="duo-btn ${moduloActivo === 'hibrido' ? 'secondary' : ''}" style="display:block; width:100%; box-sizing:border-box; font-family:'Fredoka', sans-serif; font-size:1.05rem;">
-                      ¡Vamos a entrenar! →
-                    </span>
-                  </div>
-                </div>
-              `;
-            }).join('')}
+                `;
+              }).join('')}
+            </div>
+            ${dias.length > 1 ? `<button type="button" class="carrusel-arrow right" id="btn-car-next" aria-label="Día siguiente">›</button>` : ''}
           </div>
         `}
       </div>
@@ -489,6 +660,24 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         render();
       };
     });
+
+    const carrusel = document.getElementById('carrusel-dias');
+    if (carrusel) {
+      // Centrar automáticamente en el día sugerido ("Hoy toca")
+      const cardHoy = carrusel.querySelector('.dia-card.hoy-toca');
+      if (cardHoy) {
+        setTimeout(() => {
+          cardHoy.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }, 50);
+      }
+
+      const btnPrev = document.getElementById('btn-car-prev');
+      const btnNext = document.getElementById('btn-car-next');
+      const paso = () => Math.max(260, carrusel.clientWidth * 0.85);
+
+      if (btnPrev) btnPrev.onclick = () => carrusel.scrollBy({ left: -paso(), behavior: 'smooth' });
+      if (btnNext) btnNext.onclick = () => carrusel.scrollBy({ left: paso(), behavior: 'smooth' });
+    }
   }
 
   // TARJETA 2: ELEGIR EJERCICIO DEL DÍA
@@ -520,18 +709,22 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
 
         ${items.map(item => {
           const hecho = ejerciciosCompletadosHoy.has(String(item.id));
+          const esAncla = !!item.catalogo?.es_ancla;
           return `
-            <button class="ej-opcion ${hecho ? 'hecho' : ''}" data-elegir-ej="${esc(item.id)}">
+            <button class="ej-opcion ${hecho ? 'hecho' : (esAncla ? 'ancla' : '')}" data-elegir-ej="${esc(item.id)}">
               <div>
-                <div style="font-weight:800; font-size:1rem;">${hecho ? '✅ ' : ''}${esc(item.ejercicio)}</div>
-                <div style="font-size:0.82rem; color:#94a3b8; margin-top:2px;">
+                <div style="font-weight:800; font-size:1rem; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span>${hecho ? '✅ ' : ''}${esc(item.ejercicio)}</span>
+                  ${esAncla ? `<span style="background:#ffc800; color:#0f172a; padding:2px 7px; border-radius:6px; font-size:0.7rem; font-weight:900;">★ ANCLA</span>` : ''}
+                </div>
+                <div style="font-size:0.82rem; color:#94a3b8; margin-top:3px;">
                   ${moduloActivo === 'hibrido'
                     ? `${item.series ? `${esc(item.series)} rondas` : 'Bloque cronometrado'}${item.objetivo ? ` · ${esc(item.objetivo)}` : ''}`
-                    : `${esc(item.series || 4)} series ${item.objetivo ? `· ${esc(item.objetivo)} reps` : ''}`
+                    : `${esc(item.series || 4)} series${item.objetivo ? ` · ${esc(item.objetivo)} reps` : ''}${item.intensidad ? ` · ${esc(item.intensidad)}` : ''}`
                   }
                 </div>
               </div>
-              <span style="font-weight:900; color:${hecho ? '#58cc02' : '#1cb0f6'};">${hecho ? 'Editar' : 'Ir →'}</span>
+              <span style="font-weight:900; color:${hecho ? '#58cc02' : (esAncla ? '#ffc800' : '#1cb0f6')};">${hecho ? 'Editar' : 'Ir →'}</span>
             </button>
           `;
         }).join('')}
@@ -556,30 +749,13 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       };
     });
 
-    document.getElementById('btn-fin-dia').onclick = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = 'Guardando sesión...';
-
-      await supabase.from('registro_sesiones').insert({
-        alumno_id: perfilAlumno.id,
-        modulo: moduloActivo,
-        dia: nombreDia,
-        dia_num: diaSeleccionadoNum
-      });
-
-      ultimaCelebracion = {
-        titulo: '¡Sesión completada! 🏆',
-        detalle: `Terminaste ${nombreDia} (${hechosCount} ejercicios registrados)`,
-        xp: 50 + (hechosCount * 10),
-        destino: 'dias'
-      };
-      vista = 'celebracion';
+    document.getElementById('btn-fin-dia').onclick = () => {
+      vista = 'cerrar_sesion';
       render();
     };
   }
 
-  // TARJETA 3: EJERCICIO ACTIVO (FUERZA = SERIES + DESCANSO | HÍBRIDO = CRONÓMETRO ASCENDENTE)
+  // TARJETA 3: EJERCICIO ACTIVO (FUERZA CON ANCLA/RIR/VIDEO | HÍBRIDO CON CRONO ASCENDENTE)
   function renderTarjeta3Entrenando(root) {
     const item = rutinas.find(r => String(r.id) === String(ejercicioActivoId));
     if (!item) {
@@ -588,30 +764,39 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       return;
     }
 
+    const video = item.catalogo?.video_url || item.catalogo?.url_media || '';
+    const esAncla = !!item.catalogo?.es_ancla;
+
     if (moduloActivo === 'hibrido') {
       const ultimaH = registrosHistorialHibrido[item.id] || registrosHistorialHibrido[(item.ejercicio || '').toLowerCase()];
       const textoPasado = ultimaH
-        ? `⏱ ${formatearSegundos(ultimaH.tiempo_segundos)}`
-        : 'Primera vez — ¡A marcar tu primer tiempo!';
+        ? resumenMarcaHibrido(ultimaH)
+        : 'Primera vez — ¡A marcar tu primer registro!';
       const corriendo = cronoInicioMs != null;
 
       root.innerHTML = `
         <div class="duo-card">
           <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
             <button class="duo-btn ghost" id="btn-volver-ej" style="padding:8px 12px; font-size:0.85rem;">← Ejercicios</button>
-            <span style="background:#1e293b; padding:5px 10px; border-radius:8px; font-size:0.82rem; font-weight:800; color:#1cb0f6;">
-              ⚡ Híbrido
-            </span>
+            ${video ? `
+              <a href="${esc(video)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+                <button type="button" class="duo-btn ghost" style="padding:8px 12px; font-size:0.82rem; color:#1cb0f6;">🎬 Ver técnica</button>
+              </a>
+            ` : `<span style="background:#1e293b; padding:5px 10px; border-radius:8px; font-size:0.82rem; font-weight:800; color:#1cb0f6;">⚡ Híbrido</span>`}
           </div>
 
           <h2 style="margin:0 0 6px 0; color:#f8fafc; font-family:'Fredoka', sans-serif;">${esc(item.ejercicio)}</h2>
-          ${item.objetivo || item.intensidad ? `
-            <div style="font-size:0.88rem; color:#cbd5e1; margin-bottom:6px;">
-              ${item.series ? `<strong>${esc(item.series)}</strong> · ` : ''}${esc(item.objetivo || '')} ${item.intensidad ? `(${esc(item.intensidad)})` : ''}
-            </div>
-          ` : ''}
-          <div style="color:#1cb0f6; font-weight:800; font-size:0.9rem; margin-bottom:10px;">
-            Último tiempo: ${esc(textoPasado)}
+
+          <div class="info-chips">
+            ${item.series ? `<span class="info-chip">Rondas: ${esc(item.series)}</span>` : ''}
+            ${item.objetivo ? `<span class="info-chip">Meta: ${esc(item.objetivo)}</span>` : ''}
+            ${item.intensidad ? `<span class="info-chip">Ritmo: ${esc(item.intensidad)}</span>` : ''}
+          </div>
+
+          ${item.notas ? `<div style="background:#0f172a; border-left:3px solid #1cb0f6; padding:8px 10px; border-radius:8px; font-size:0.85rem; color:#cbd5e1; margin-bottom:10px;">📝 ${esc(item.notas)}</div>` : ''}
+
+          <div style="color:#1cb0f6; font-weight:800; font-size:0.9rem; margin-bottom:6px;">
+            Última marca: ${esc(textoPasado)}
           </div>
 
           <div class="caja-crono-hibrido">
@@ -626,7 +811,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
           </div>
 
           <button id="btn-ir-topset" class="duo-btn" style="width:100%;">
-            ✓ Terminé — Registrar tiempo
+            ✓ Terminé — Registrar tiempo y metros
           </button>
         </div>
       `;
@@ -657,7 +842,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       };
 
       document.getElementById('btn-ir-topset').onclick = () => {
-        limpiarTimers(false); // pausa el crono pero conserva el tiempo acumulado
+        limpiarTimers(false);
         vista = 'topset';
         render();
       };
@@ -673,19 +858,40 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     const estado = seriesCompletadas[key];
     const ultimaCarga = registrosHistorialFuerza[item.id] || registrosHistorialFuerza[(item.ejercicio || '').toLowerCase()];
     const textoPasado = ultimaCarga
-      ? `${ultimaCarga.repeticiones} reps × ${ultimaCarga.peso_kg} kg`
+      ? `${ultimaCarga.peso_kg} kg × ${ultimaCarga.repeticiones} reps${ultimaCarga.rm_estimado ? ` (1RM est: ${ultimaCarga.rm_estimado} kg)` : ''}`
       : 'Primera vez — Elegí un peso cómodo';
 
     root.innerHTML = `
-      <div class="duo-card">
+      <div class="duo-card ${esAncla ? 'ancla-card' : ''}">
         <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
           <button class="duo-btn ghost" id="btn-volver-ej" style="padding:8px 12px; font-size:0.85rem;">← Ejercicios</button>
-          <span style="background:#1e293b; padding:5px 10px; border-radius:8px; font-size:0.82rem; font-weight:800; color:#cbd5e1;">
-            ${seriesMeta} series ${item.objetivo ? `× ${esc(item.objetivo)}` : ''}
-          </span>
+          ${video ? `
+            <a href="${esc(video)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+              <button type="button" class="duo-btn ghost" style="padding:8px 12px; font-size:0.82rem; color:#1cb0f6;">🎬 Ver técnica</button>
+            </a>
+          ` : ''}
         </div>
 
+        ${esAncla ? `
+          <div class="ancla-banner">
+            <span style="font-size:1.5rem;">⭐</span>
+            <div>
+              <div style="font-family:'Fredoka', sans-serif; color:#ffc800; font-size:0.98rem; letter-spacing:0.3px;">EJERCICIO ANCLA</div>
+              <div style="font-size:0.78rem; color:#fef08a; font-weight:700;">Clave para medir tu evolución de fuerza y 1RM. ¡Concentrate en tu mejor serie!</div>
+            </div>
+          </div>
+        ` : ''}
+
         <h2 style="margin:0 0 6px 0; color:#f8fafc; font-family:'Fredoka', sans-serif;">${esc(item.ejercicio)}</h2>
+
+        <div class="info-chips">
+          <span class="info-chip">Series: ${seriesMeta}</span>
+          ${item.objetivo ? `<span class="info-chip">Reps: ${esc(item.objetivo)}</span>` : ''}
+          ${item.intensidad ? `<span class="info-chip">RIR/Carga: ${esc(item.intensidad)}</span>` : ''}
+        </div>
+
+        ${item.notas ? `<div style="background:#0f172a; border-left:3px solid #ffc800; padding:8px 10px; border-radius:8px; font-size:0.85rem; color:#cbd5e1; margin-bottom:10px;">📝 ${esc(item.notas)}</div>` : ''}
+
         <div style="color:#1cb0f6; font-weight:800; font-size:0.9rem; margin-bottom:12px;">
           Top Set pasado: ${esc(textoPasado)}
         </div>
@@ -786,7 +992,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     }
   }
 
-  // TARJETA 4: CARGAR TOP SET (FUERZA) O SOLO TIEMPO (HÍBRIDO)
+  // TARJETA 4: CARGAR TOP SET (FUERZA) O TIEMPO + METROS (HÍBRIDO)
   function renderTarjeta4TopSet(root) {
     const item = rutinas.find(r => String(r.id) === String(ejercicioActivoId));
     if (!item) {
@@ -798,22 +1004,29 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     if (moduloActivo === 'hibrido') {
       const segsCrono = obtenerSegundosCrono();
       const tiempoInicial = segsCrono > 0 ? formatearSegundos(segsCrono) : '';
+      const ultimaH = registrosHistorialHibrido[item.id] || registrosHistorialHibrido[(item.ejercicio || '').toLowerCase()];
 
       root.innerHTML = `
         <div class="duo-card" style="text-align:center;">
           <div style="font-size:2rem; margin-bottom:4px;">⏱️</div>
           <h2 style="margin:0 0 6px 0; color:#1cb0f6; font-family:'Fredoka', sans-serif;">¡Bloque terminado!</h2>
           <p style="margin:0 0 18px 0; color:#cbd5e1; font-weight:700;">
-            Confirmá tu tiempo en <strong>${esc(item.ejercicio)}</strong>:
+            Registrá tu marca en <strong>${esc(item.ejercicio)}</strong>:
           </p>
 
           <form id="form-tiempo-hibrido">
-            <div style="margin-bottom:18px;">
-              <label style="display:block; font-size:0.8rem; color:#94a3b8; font-weight:800; margin-bottom:6px;">TIEMPO (mm:ss)</label>
-              <input id="inp-tiempo" class="duo-input" type="text" maxlength="10" required placeholder="4:30" value="${esc(tiempoInicial)}" />
+            <div class="row" style="gap:12px; margin-bottom:18px;">
+              <div style="flex:1;">
+                <label style="display:block; font-size:0.8rem; color:#94a3b8; font-weight:800; margin-bottom:6px;">TIEMPO (mm:ss)</label>
+                <input id="inp-tiempo" class="duo-input" type="text" maxlength="10" placeholder="4:30" value="${esc(tiempoInicial)}" />
+              </div>
+              <div style="flex:1;">
+                <label style="display:block; font-size:0.8rem; color:#94a3b8; font-weight:800; margin-bottom:6px;">METROS</label>
+                <input id="inp-metros" class="duo-input" type="number" step="1" min="0" placeholder="0" value="${ultimaH?.distancia_metros ?? ''}" />
+              </div>
             </div>
 
-            <button type="submit" id="btn-guardar-tiempo" class="duo-btn secondary" style="width:100%; font-size:1.05rem;">Guardar tiempo</button>
+            <button type="submit" id="btn-guardar-tiempo" class="duo-btn secondary" style="width:100%; font-size:1.05rem;">Guardar marca</button>
             <button type="button" id="btn-cancelar-ts" class="duo-btn ghost" style="width:100%; margin-top:8px;">Volver al cronómetro</button>
           </form>
         </div>
@@ -828,9 +1041,16 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         e.preventDefault();
         const btn = document.getElementById('btn-guardar-tiempo');
         const tiempoSeg = parsearTiempoASegundos(document.getElementById('inp-tiempo').value);
+        if (Number.isNaN(tiempoSeg)) {
+          alert('Formato de tiempo inválido. Usá mm:ss (ej: 4:30) o segundos (ej: 90).');
+          return;
+        }
 
-        if (tiempoSeg === null || Number.isNaN(tiempoSeg) || tiempoSeg <= 0) {
-          alert('Ingresá un tiempo válido en formato mm:ss (ej: 4:30) o segundos (ej: 90).');
+        const metrosTxt = document.getElementById('inp-metros').value.trim();
+        const metros = metrosTxt !== '' ? Number(metrosTxt) : null;
+
+        if (tiempoSeg === null && metros === null) {
+          alert('Cargá al menos el tiempo o los metros para guardar.');
           return;
         }
 
@@ -843,17 +1063,18 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
           ejercicio_id: item.ejercicio_id || null,
           dia: item.dia || `Día ${diaSeleccionadoNum}`,
           ejercicio: item.ejercicio,
-          tiempo_segundos: tiempoSeg
+          tiempo_segundos: tiempoSeg,
+          distancia_metros: metros
         });
 
         if (error) {
           alert('Error al guardar: ' + error.message);
           btn.disabled = false;
-          btn.textContent = 'Guardar tiempo';
+          btn.textContent = 'Guardar marca';
           return;
         }
 
-        const datoNuevo = { tiempo_segundos: tiempoSeg };
+        const datoNuevo = { tiempo_segundos: tiempoSeg, distancia_metros: metros };
         registrosHistorialHibrido[item.id] = datoNuevo;
         registrosHistorialHibrido[(item.ejercicio || '').toLowerCase()] = datoNuevo;
         ejerciciosCompletadosHoy.add(String(item.id));
@@ -862,7 +1083,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
 
         ultimaCelebracion = {
           titulo: `${item.ejercicio}`,
-          detalle: `Tu tiempo fue ⏱ ${formatearSegundos(tiempoSeg)}`,
+          detalle: `Marca registrada: ${resumenMarcaHibrido(datoNuevo)}`,
           xp: 10,
           destino: 'ejercicios'
         };
@@ -915,9 +1136,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       btn.disabled = true;
       btn.textContent = 'Guardando...';
 
-      const rm = (peso > 0 && reps > 0 && reps <= 10)
-        ? (reps === 1 ? Math.round(peso * 10) / 10 : Math.round(peso * (1 + reps / 30) * 10) / 10)
-        : null;
+      const rm = calcular1RM(peso, reps);
 
       const { error } = await supabase.from('registro_fuerza').insert({
         alumno_id: perfilAlumno.id,
@@ -936,7 +1155,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         return;
       }
 
-      const datoNuevo = { peso_kg: peso, repeticiones: reps };
+      const datoNuevo = { peso_kg: peso, repeticiones: reps, rm_estimado: rm };
       registrosHistorialFuerza[item.id] = datoNuevo;
       registrosHistorialFuerza[(item.ejercicio || '').toLowerCase()] = datoNuevo;
       ejerciciosCompletadosHoy.add(String(item.id));
@@ -944,7 +1163,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
 
       ultimaCelebracion = {
         titulo: `${item.ejercicio}`,
-        detalle: `Tu Top Set fue ${reps} reps con ${peso} kg`,
+        detalle: `Tu Top Set fue ${peso} kg × ${reps} reps${rm ? ` (1RM est: ${rm} kg)` : ''}`,
         xp: 10,
         destino: 'ejercicios'
       };
@@ -953,7 +1172,100 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     };
   }
 
-  // TARJETA 4 (CONTINUACIÓN): CELEBRACIÓN Y VUELTA AUTOMÁTICA
+  // TARJETA FINAL: CERRAR SESIÓN CON RPE (1-10) Y NOTAS
+  function renderTarjetaCerrarSesion(root) {
+    limpiarTimers(true);
+    const items = rutinas.filter(r => r.modulo === moduloActivo && r.dia_num === diaSeleccionadoNum);
+    const nombreDia = items[0]?.dia || `Día ${diaSeleccionadoNum}`;
+    const hechosCount = items.filter(i => ejerciciosCompletadosHoy.has(String(i.id))).length;
+    let rpeSeleccionado = null;
+
+    root.innerHTML = `
+      <div class="duo-card">
+        <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <button class="duo-btn ghost" id="btn-volver-lista" style="padding:8px 12px; font-size:0.85rem;">← Volver</button>
+          <strong style="color:#ffc800; font-size:0.9rem;">${esc(nombreDia)}</strong>
+        </div>
+
+        <h2 style="margin:6px 0 4px 0; color:#f8fafc; font-family:'Fredoka', sans-serif; text-align:center;">
+          ¿Qué tan exigente fue hoy?
+        </h2>
+        <p style="margin:0; color:#94a3b8; font-size:0.88rem; text-align:center;">
+          Elegí tu esfuerzo percibido (RPE 1 = muy suave · 10 = al límite)
+        </p>
+
+        <div class="rpe-grid" id="rpe-grid">
+          ${[1,2,3,4,5,6,7,8,9,10].map(n => `
+            <button type="button" class="rpe-btn" data-rpe="${n}">${n}</button>
+          `).join('')}
+        </div>
+
+        <label style="display:block; font-size:0.8rem; color:#94a3b8; font-weight:800; margin-bottom:6px;">NOTAS DE LA SESIÓN (OPCIONAL)</label>
+        <textarea id="inp-notas-ses" class="duo-input texto" rows="3" maxlength="250" placeholder="Cómo te sentiste, molestias, energía..."></textarea>
+
+        <button id="btn-confirmar-cierre" class="duo-btn" style="width:100%; margin-top:auto;">
+          🏆 Guardar y finalizar sesión
+        </button>
+      </div>
+    `;
+
+    document.getElementById('btn-volver-lista').onclick = () => {
+      vista = 'ejercicios';
+      render();
+    };
+
+    root.querySelectorAll('[data-rpe]').forEach(btn => {
+      btn.onclick = () => {
+        rpeSeleccionado = Number(btn.dataset.rpe);
+        root.querySelectorAll('[data-rpe]').forEach(b => b.classList.remove('activo'));
+        btn.classList.add('activo');
+      };
+    });
+
+    document.getElementById('btn-confirmar-cierre').onclick = async (e) => {
+      if (!rpeSeleccionado) {
+        alert('Elegí un número de RPE del 1 al 10 antes de finalizar.');
+        return;
+      }
+
+      const btn = e.currentTarget;
+      const notas = document.getElementById('inp-notas-ses').value.trim() || null;
+
+      btn.disabled = true;
+      btn.textContent = 'Guardando sesión...';
+
+      const { error } = await supabase.from('registro_sesiones').insert({
+        alumno_id: perfilAlumno.id,
+        modulo: moduloActivo,
+        dia: nombreDia,
+        dia_num: diaSeleccionadoNum,
+        rpe: rpeSeleccionado,
+        notas
+      });
+
+      if (error) {
+        alert('Error al finalizar sesión: ' + error.message);
+        btn.disabled = false;
+        btn.textContent = '🏆 Guardar y finalizar sesión';
+        return;
+      }
+
+      const nuevaSes = { modulo: moduloActivo, dia: nombreDia, dia_num: diaSeleccionadoNum };
+      if (moduloActivo === 'fuerza') ultimaSesionFuerza = nuevaSes;
+      else ultimaSesionHibrido = nuevaSes;
+
+      ultimaCelebracion = {
+        titulo: '¡Sesión completada! 🏆',
+        detalle: `Terminaste ${nombreDia} · RPE ${rpeSeleccionado}/10 (${hechosCount} ejercicios)`,
+        xp: 50 + (hechosCount * 10),
+        destino: 'dias'
+      };
+      vista = 'celebracion';
+      render();
+    };
+  }
+
+  // TARJETA CELEBRACIÓN Y VUELTA AUTOMÁTICA
   function renderTarjeta4Continuacion(root) {
     limpiarTimers(true);
     const c = ultimaCelebracion || { titulo: '¡Listo!', detalle: '', xp: 10, destino: 'ejercicios' };
