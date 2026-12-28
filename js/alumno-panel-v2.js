@@ -306,18 +306,17 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
     else if (vista === 'celebracion') renderTarjeta4Continuacion(root);
   }
 
-const TITULOS_FANTASIA = [
-    '🔥 Misión: Activar Motores',
-    '⚡ Modo Imparable',
-    '💥 Pura Potencia',
-    '🚀 Nivel Jefe',
-    '🏆 Cierre a Todo Ritmo',
-    '🦾 Sin Excusas'
-  ];
-
-  // TARJETA 1: CARRUSEL DE DÍAS
+// TARJETA 1: CARRUSEL DE DÍAS
   function renderTarjeta1Dias(root) {
     limpiarTimers();
+    const TITULOS_FANTASIA = [
+      '🔥 Misión: Activar Motores',
+      '⚡ Modo Imparable',
+      '💥 Pura Potencia',
+      '🚀 Nivel Jefe',
+      '🏆 Cierre a Todo Ritmo',
+      '🦾 Sin Excusas'
+    ];
     const dias = obtenerDiasDelModulo();
 
     root.innerHTML = `
