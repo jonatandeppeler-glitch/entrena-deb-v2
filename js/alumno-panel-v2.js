@@ -39,20 +39,36 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
   }
 
   container.innerHTML = `
-    <style>
+   <style>
       .duo-wrap {
         font-family: 'Nunito', system-ui, -apple-system, sans-serif;
         max-width: 540px;
+        min-height: 100dvh;
         margin: 0 auto;
-        padding-bottom: 84px;
+        padding: 12px 12px 76px 12px;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+      }
+      #v2-contenido {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
       }
       .duo-card {
         background: #131f24;
         border: 2px solid #273b45;
-        border-radius: 18px;
+        border-radius: 20px;
         padding: 18px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
         box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+      }
+      /* La tarjeta principal de cada paso estira para aprovechar toda la pantalla */
+      #v2-contenido > .duo-card {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        margin-bottom: 0;
       }
       .duo-btn {
         background: #58cc02;
@@ -60,10 +76,10 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         border: none;
         border-bottom: 4px solid #46a302;
         border-radius: 14px;
-        padding: 12px 16px;
+        padding: 14px 16px;
         font-family: inherit;
         font-weight: 800;
-        font-size: 0.95rem;
+        font-size: 1rem;
         cursor: pointer;
         transition: transform 0.1s, border-bottom-width 0.1s;
       }
@@ -81,26 +97,33 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         color: #cbd5e1;
       }
 
-      /* Carrusel horizontal de días (Tarjeta 1) */
+      /* Carrusel horizontal de días (Tarjeta 1 — formato vertical alto) */
       .carrusel-dias {
+        flex: 1;
         display: flex;
+        align-items: stretch;
         gap: 12px;
         overflow-x: auto;
         scroll-snap-type: x mandatory;
-        padding: 4px 2px 12px 2px;
+        padding: 6px 2px 10px 2px;
         scrollbar-width: none;
       }
       .carrusel-dias::-webkit-scrollbar { display: none; }
       .dia-card {
         scroll-snap-align: center;
-        flex: 0 0 80%;
-        background: #1e293b;
+        flex: 0 0 84%;
+        min-height: 52dvh;
+        background: linear-gradient(180deg, #1e293b 0%, #131f24 100%);
         border: 2px solid #334155;
         border-bottom: 5px solid #0f172a;
-        border-radius: 18px;
-        padding: 22px 16px;
+        border-radius: 22px;
+        padding: 28px 20px;
         text-align: center;
         cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
       }
       .dia-card:active {
         transform: translateY(2px);
@@ -113,9 +136,9 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         background: #1e293b;
         border: 2px solid #334155;
         border-bottom: 4px solid #0f172a;
-        border-radius: 14px;
-        padding: 14px 16px;
-        margin-bottom: 10px;
+        border-radius: 16px;
+        padding: 16px;
+        margin-bottom: 12px;
         color: #f8fafc;
         cursor: pointer;
         display: flex;
@@ -132,12 +155,12 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
       .barra-series {
         display: flex;
         gap: 8px;
-        margin: 16px 0;
+        margin: 18px 0;
       }
       .bloque-serie {
         flex: 1;
-        height: 54px;
-        border-radius: 12px;
+        height: 60px;
+        border-radius: 14px;
         background: #1e293b;
         border: 2px solid #334155;
         border-bottom: 4px solid #0f172a;
@@ -145,7 +168,7 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         align-items: center;
         justify-content: center;
         font-weight: 900;
-        font-size: 1.1rem;
+        font-size: 1.15rem;
         color: #f8fafc;
         cursor: pointer;
         user-select: none;
@@ -156,12 +179,18 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         color: #fff;
       }
 
+      /* Empuja el botón principal hacia abajo para tocarlo cómodo con el pulgar */
+      #btn-ir-topset,
+      #btn-fin-dia {
+        margin-top: auto;
+      }
+
       /* Cronómetro integrado adentro de Tarjeta 3 */
       .caja-descanso {
         background: #0f172a;
         border: 2px solid #1cb0f6;
-        border-radius: 14px;
-        padding: 12px 14px;
+        border-radius: 16px;
+        padding: 14px 16px;
         margin-bottom: 14px;
         display: flex;
         justify-content: space-between;
@@ -190,9 +219,9 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         background: #0f172a;
         color: #ffffff;
         border: 2px solid #334155;
-        border-radius: 12px;
-        padding: 14px;
-        font-size: 1.25rem;
+        border-radius: 14px;
+        padding: 16px;
+        font-size: 1.35rem;
         font-weight: 800;
         text-align: center;
       }
@@ -201,7 +230,6 @@ export async function renderAlumnoPanelV2(container, perfilAlumno, perfilConfig,
         border-color: #58cc02;
       }
     </style>
-
     <div class="duo-wrap">
       <div class="duo-card row" style="justify-content:space-between; align-items:center; padding:12px 16px;">
         <div>
